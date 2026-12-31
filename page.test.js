@@ -147,7 +147,9 @@ test("锁定但未改动地址时 Fetch 和 XHR 保留原文，仍采集轨道�
     const { page, state } = installed();
     state.locked = lock;
     page.raw =
-      ' { "number": 9007199254740993, "durl": [ { "url": "' + url + '" } ] }\n';
+      ' { "number": 9007199254740993, "durl": [ { "url": "' +
+      url +
+      '", "backupUrl": [] } ] }\n';
     assert.equal(await (await page.fetch(api)).text(), page.raw);
     assert.equal(state.tracks[0].primary, url);
     const xhr = new page.XMLHttpRequest();
@@ -166,9 +168,11 @@ test("锁定但未改动地址时 Fetch 和 XHR 保留原文，仍采集轨道�
 
 test("仅备用地址变化时仍返回已改写的 playurl 文本", async () => {
   const { page } = installed();
-  page.raw = JSON.stringify({ durl: [{ url: routed, backup_url: [media] }] });
+  page.raw = JSON.stringify({
+    durl: [{ url: routed, backup_url: [routed, media] }],
+  });
   const result = JSON.parse(await (await page.fetch(api)).text());
-  assert.deepEqual(result.durl, [{ url: routed, backup_url: [routed] }]);
+  assert.deepEqual(result.durl, [{ url: routed, backup_url: [media] }]);
 });
 
 test("界面更新抛错不阻断底层媒体 Fetch 与 XHR", async () => {
@@ -563,7 +567,7 @@ test("弹层按厂商显示来源，主备和音视频重复出现时只保留�
   assert.equal(page.calls.length, 0);
 });
 
-test("类型标签独立于来源和厂商，原始 os 警示优先，PCDN 仍可手动锁定", async () => {
+test("类型标签独立于来源和厂商，os=mcdn 不覆盖 UPOS，可选 PCDN 仍能手动锁定", async () => {
   const historical = "cn-hk-eq-bcache-01.bilivideo.com";
   const storage = new Map([["lockedHost", historical]]);
   const { done, page, find, menu, styles } = startScript(storage);
@@ -581,11 +585,13 @@ test("类型标签独立于来源和厂商，原始 os 警示优先，PCDN 仍�
   }
   const cf = "upos-sz-mirrorcf1.bilivideo.com";
   const edge = "edge.bilivideo.cn:4483";
+  const odd = "odd-mcdn.bilivideo.cn";
   assert.equal(row(cf), undefined);
   const data = payload();
   data.data.dash.video[0].backupUrl = [
     media.replace(original, cf),
     media.replace(original, edge) + "&os=mcdn",
+    media.replace(original, odd) + "&os=mcdn",
   ];
   data.data.dash.audio[0].backup_url = [
     audio.replace(original, edge) + "&os=upos",
@@ -596,22 +602,24 @@ test("类型标签独立于来源和厂商，原始 os 警示优先，PCDN 仍�
   assert.equal(row(cf).type, "Mirror");
   assert.equal(row(cf).source, "当前视频");
   assert.equal(row(cf).group, "其他");
-  assert.equal(row(edge).type, "MCDN · PCDN");
-  assert.match(row(edge).typeClass, /\bcdn-pcdn\b/);
+  assert.equal(row(edge).type, "UPOS");
+  assert.equal(row(edge).typeClass, "cdn-type");
+  assert.equal(row(odd).type, "PCDN");
+  assert.match(row(odd).typeClass, /\bcdn-pcdn\b/);
   assert.match(
     styles[0],
     /\.cdn-type\.cdn-pcdn\s*\{[^}]*background:[^}]*color:/,
   );
-  assert.equal(row(edge).button.disabled, false);
-  row(edge).button.onclick();
-  assert.equal(storage.get("lockedHost"), edge);
+  assert.equal(row(odd).button.disabled, false);
+  row(odd).button.onclick();
+  assert.equal(storage.get("lockedHost"), odd);
   page.__playinfo__ = payload();
-  assert.equal(row(edge).source, "历史锁定");
-  assert.equal(row(edge).type, "未知");
+  assert.equal(row(odd).source, "历史锁定");
+  assert.equal(row(odd).type, "PCDN");
   assert.equal(row(cf), undefined);
 });
 
-test("未锁定的 playurl 文本保持原样，同主机出现冲突时摘要与列表都优先警示", async () => {
+test("未锁定的 playurl 文本保持原样，摘要与列表的 Mirror 类型不受 os=mcdn 影响", async () => {
   const { page, done, find, menu } = startScript(new Map());
   await done;
   const data = payload();
@@ -625,20 +633,20 @@ test("未锁定的 playurl 文本保持原样，同主机出现冲突时摘要�
   menu(LIST);
   assert.equal(
     listRows(find).find((row) => row.host === original).type,
-    "MCDN · PCDN",
+    "Mirror",
   );
   assert.ok(
     find(".summary").textContent.startsWith(
-      "原始节点 " + original + "（MCDN · PCDN）",
+      "原始节点 " + original + "（Mirror）",
     ),
   );
 });
 
 test("先未锁定再从菜单锁定，精确路由特殊主流并在恢复默认后还原", async () => {
-  for (const [host, path, lock] of [
-    ["edge.mcdn.bilivideo.cn:4483", "/v1/resource?part=3", target],
-    ["192.0.2.8:8080", "/v1/resource/part.m4s?part=3", original],
-    ["edge.mcdn.bilivideo.net", "/v1/resource/part?part=3", AKAMAI],
+  for (const [host, path, lock, type] of [
+    ["edge.mcdn.bilivideo.cn:4483", "/v1/resource?part=3", target, "MCDN · PCDN"],
+    ["192.0.2.8:8080", "/v1/resource/part.m4s?part=3", original, "PCDN"],
+    ["edge.mcdn.bilivideo.net", "/v1/resource/part?part=3", AKAMAI, "PCDN"],
   ]) {
     const storage = new Map();
     const { page, done, find, menu } = startScript(storage);
@@ -654,11 +662,12 @@ test("先未锁定再从菜单锁定，精确路由特殊主流并在恢复默�
     assert.deepEqual(data, before);
     assert.equal(
       find(".summary").textContent,
-      "原始节点 " + host + "（MCDN · PCDN） · 跟随播放器",
+      "原始节点 " + host + "（" + type + "） · 跟随播放器",
     );
     const row = (name) => listRows(find).find((item) => item.host === name);
     if (host.includes("bilivideo.cn")) {
       assert.equal(row(host).type, "MCDN · PCDN");
+      assert.match(row(host).typeClass, /\bcdn-pcdn\b/);
       assert.equal(row(host).source, "当前视频");
       assert.equal(row(host).button.disabled, false);
     } else assert.equal(row(host), undefined);
@@ -699,7 +708,7 @@ test("已保存锁定时 playurl 提升 MCDN 主流，摘要、来源及恢复�
   });
   const data = await (await page.fetch(api)).json();
   assert.equal(videoOf(data), routed);
-  assert.deepEqual(data.data.dash.video[0].backup_url, [routed]);
+  assert.deepEqual([...data.data.dash.video[0].backup_url], [media, source]);
   page.__playinfo__ = data;
   menu(LIST);
   assert.ok(
@@ -1184,6 +1193,160 @@ const episode = (url, cid) => ({
 const nextMedia = media.replace(original, another).replace("/video", "/next");
 const rowOf = (find, host) => listRows(find).find((row) => row.host === host);
 
+test("Fetch 和 XHR 原样放行备用，视频和音频分别记住实际请求的主机", async () => {
+  const { page, state } = installed();
+  const info = payload();
+  const videoBackup = media.replace(original, another);
+  const audioBackup = audio.replace(original, "cn-edge.bilivideo.cn");
+  info.data.dash.video[0].backupUrl = [videoBackup];
+  info.data.dash.audio[0].backup_url = [audioBackup];
+  page.__playinfo__ = info;
+  const request = new Request(videoBackup, { headers: { Range: "bytes=0-3" } });
+  await page.fetch(request);
+  assert.equal(page.calls.at(-1).input, request);
+  assert.equal(state.current, another);
+  const xhr = new page.XMLHttpRequest();
+  xhr.open("GET", audioBackup, true);
+  assert.deepEqual(xhr.call, ["GET", audioBackup, true]);
+  assert.equal(state.current, "cn-edge.bilivideo.cn");
+  const [v, a] = state.tracks;
+  assert.equal(v.current, another);
+  assert.equal(a.current, "cn-edge.bilivideo.cn");
+  assert.equal(state.locked, target);
+  assert.equal(page.calls.length, 1);
+});
+
+test("原主地址兼作备用时先按锁定路由，看到本轨改写主地址后允许回退和连续 Range", async () => {
+  const { page, state } = installed();
+  page.__playinfo__ = payload();
+  await page.fetch(media);
+  assert.equal(page.calls.at(-1).input, routed);
+  await page.fetch(routed);
+  const xhr = new page.XMLHttpRequest();
+  xhr.open("GET", audio);
+  assert.equal(xhr.call[1], audio.replace(original, target));
+  for (const range of ["bytes=0-3", "bytes=4-7"]) {
+    const request = new Request(media, { headers: { Range: range } });
+    await page.fetch(request);
+    assert.equal(page.calls.at(-1).input, request);
+    assert.equal(state.current, original);
+  }
+  xhr.open("GET", audio.replace(original, target));
+  xhr.open("GET", audio);
+  assert.equal(xhr.call[1], audio);
+  state.locked = another;
+  await page.fetch(media);
+  assert.equal(page.calls.at(-1).input, media.replace(original, another));
+  state.locked = "";
+  await page.fetch(routed);
+  assert.equal(page.calls.at(-1).input, media);
+  xhr.open("GET", audio.replace(original, target));
+  assert.equal(xhr.call[1], audio);
+  const fresh = payload();
+  page.__playinfo__ = fresh;
+  assert.deepEqual(fresh, payload());
+});
+
+test("主地址改写与原备用重合时优先主流，可回退原主地址，解锁后精确恢复", async () => {
+  for (const lock of [target, AKAMAI]) {
+    const { page, state } = installed();
+    state.locked = lock;
+    const promoted = lock === target ? routed : ak;
+    const item = { baseUrl: media, backup_url: [promoted, special] };
+    page.__playinfo__ = { dash: { video: [item] } };
+    assert.equal(item.baseUrl, promoted);
+    assert.deepEqual(item.backup_url, [media, special]);
+    for (const url of [promoted, media, special]) {
+      await page.fetch(url);
+      assert.equal(page.calls.at(-1).input, url);
+    }
+    assert.equal(state.current, new URL(special).host);
+    // 已被提升且从链中排除的地址不能在换锁后的第二次请求时又被当作备用。
+    state.locked = another;
+    for (let i = 0; i < 2; i++) {
+      await page.fetch(promoted);
+      assert.equal(page.calls.at(-1).input, media.replace(original, another));
+    }
+    state.locked = "";
+    await page.fetch(promoted);
+    assert.equal(page.calls.at(-1).input, media);
+  }
+});
+
+test("两轨共用同一备用 URL 时，已请求改写主地址的轨道可以先回退", async () => {
+  const { page, state } = installed();
+  const data = payload();
+  data.data.dash.audio[0].backup_url = [media];
+  data.data.dash.audio[0].base_url = audio.replace(original, another);
+  page.__playinfo__ = data;
+  await page.fetch(data.data.dash.audio[0].base_url);
+  await page.fetch(media);
+  assert.equal(page.calls.at(-1).input, media);
+  assert.equal(state.tracks[1].current, original);
+  assert.equal(state.tracks[0].current, undefined);
+  state.locked = "";
+  await page.fetch(routed);
+  assert.equal(page.calls.at(-1).input, media);
+});
+
+test("菜单解锁后重新锁定原节点，不沿用上次原主地址兼作备用的判断", async () => {
+  const { page, done, menu, find } = startScript(
+    new Map([["lockedHost", target]]),
+  );
+  await done;
+  page.__playinfo__ = payload();
+  await page.fetch(routed);
+  await page.fetch(media);
+  assert.equal(page.calls.at(-1).input, media);
+  menu(RESET);
+  menu(LIST);
+  rowOf(find, target).button.onclick();
+  await page.fetch(media);
+  assert.equal(page.calls.at(-1).input, routed);
+});
+
+test("先取流再锁定只路由主地址，原备用仍可直接使用且列表显示最近请求", async () => {
+  const { page, done, menu, find } = startScript(new Map());
+  await done;
+  const item = { baseUrl: media, backup_url: [special, ak] };
+  page.__playinfo__ = { dash: { video: [item] } };
+  menu(LIST);
+  rowOf(find, target).button.onclick();
+  await page.fetch(media);
+  assert.equal(page.calls.at(-1).input, routed);
+  await page.fetch(special);
+  assert.equal(page.calls.at(-1).input, special);
+  assert.match(find(".summary").textContent, /最近请求 edge\.mcdn/);
+  assert.match(find(".status").textContent, /是否回退由播放器决定/);
+  assert.deepEqual(item, { baseUrl: media, backup_url: [special, ak] });
+  menu(RESET);
+  await page.fetch(routed);
+  assert.equal(page.calls.at(-1).input, media);
+});
+
+test("双备用字段重排后文本回写保留原来源，独立同内容响应按新主地址登记", async () => {
+  const { page, state } = installed();
+  const data = episode(special, 1);
+  const item = data.data.dash.video[0];
+  item.backupUrl = [ak, media];
+  item.backup_url = [media, special];
+  page.raw = JSON.stringify(data);
+  const text = await (await page.fetch(api)).text();
+  const copy = JSON.parse(text);
+  const output = copy.data.dash.video[0];
+  assert.deepEqual(output.backupUrl, [ak, media, special]);
+  assert.deepEqual(output.backup_url, output.backupUrl);
+  page.__playinfo__ = copy;
+  assert.equal(state.tracks[0].primary, special);
+  state.locked = "";
+  await page.fetch(routed);
+  assert.equal(page.calls.at(-1).input, special);
+  page.raw = text;
+  assert.equal(await (await page.fetch(api)).text(), text);
+  await page.fetch(routed);
+  assert.equal(page.calls.at(-1).input, routed);
+});
+
 test("D1 文本、data 子对象和副本回写保留原始 MCDN 来源、Akamai 及双入口恢复", async () => {
   for (const mode of ["text", "xhr", "data", "clone"]) {
     const { page, done, find, menu } = startScript(
@@ -1254,8 +1417,11 @@ test("D1 不合并不同 ID、主备组合、独立接口或多来源歧义的�
     if (mode === "backup") item.backup_url = [routed];
     if (mode === "kind") copy.data.dash = { audio: [item] };
     if (mode === "ambiguous") {
-      page.raw = JSON.stringify(episode(media.replace(original, another), 1));
-      await (await page.fetch(api)).json();
+      // 两个不同的输入在 Host 去重后产生完全相同的主备快照。
+      const other = episode(media, 1);
+      other.data.dash.video[0].backupUrl = [media + "&duplicate=1"];
+      page.raw = JSON.stringify(other);
+      assert.deepEqual(await (await page.fetch(api)).json(), copy);
     }
     if (mode === "independent") {
       page.raw = JSON.stringify(copy);
