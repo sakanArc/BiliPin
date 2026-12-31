@@ -9,7 +9,7 @@ const {
   rank,
   benchmark,
   rewritePlayInfo,
-} = require("./BiliPin.js");
+} = require("./BiliPin.user.js");
 
 const url = `https://${HOSTS[0]}/video.m4s?part=1&x=a%2fb+z&x=2`;
 const size = 4 * 1024 * 1024;

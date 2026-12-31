@@ -4,9 +4,9 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const { readFileSync } = require("node:fs");
-const { HOSTS, AKAMAI, installPlayer } = require("./BiliPin.js");
+const { HOSTS, AKAMAI, installPlayer } = require("./BiliPin.user.js");
 
-const source = readFileSync(require.resolve("./BiliPin.js"), "utf8");
+const source = readFileSync(require.resolve("./BiliPin.user.js"), "utf8");
 const api = "https://api.bilibili.com/x/player/wbi/playurl?cid=1";
 const [original, target, another] = HOSTS;
 const media = `https://${original}/video.m4s?part=3`;

@@ -12,7 +12,7 @@ const {
   candidates,
   isPlayUrl,
   cdnType,
-} = require("./BiliPin.js");
+} = require("./BiliPin.user.js");
 
 const [ali, alib, , cos] = HOSTS;
 const video = `https://${ali}/upgcxcode/01/test.m4s?x=1&x=2%2f%3D&space=+%20&empty=#part`;

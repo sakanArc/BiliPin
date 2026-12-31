@@ -10,7 +10,7 @@ BiliPin 是一个哔哩哔哩用户脚本，可以比较不同 CDN 的下载速�
 
 | Greasy Fork | ScriptCat 脚本猫 | GitHub Raw（`main` 分支） |
 | :---: | :---: | :---: |
-| [前往安装](https://greasyfork.org/zh-CN/scripts/613963-bilipin) | [前往安装](https://scriptcat.org/zh-CN/script-show-page/9950) | [直接安装](https://raw.githubusercontent.com/sakanArc/BiliPin/refs/heads/main/BiliPin.js) |
+| [前往安装](https://greasyfork.org/zh-CN/scripts/613963-bilipin) | [前往安装](https://scriptcat.org/zh-CN/script-show-page/9950) | [直接安装](https://raw.githubusercontent.com/sakanArc/BiliPin/refs/heads/main/BiliPin.user.js) |
 
 **注意事项**
 

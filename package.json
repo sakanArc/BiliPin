@@ -1,6 +1,6 @@
 {
   "name": "bilipin",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "手动测速、选择并锁定哔哩哔哩视频和音频的 CDN",
   "license": "MIT",
@@ -9,6 +9,6 @@
   },
   "scripts": {
     "test": "node --test --test-isolation=none \"*.test.js\"",
-    "check": "node --check BiliPin.js"
+    "check": "node --check BiliPin.user.js"
   }
 }

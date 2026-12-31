@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BiliPin
 // @namespace    BiliPin
-// @version      1.2.1
+// @version      1.3.0
 // @description  手动测速、选择并锁定哔哩哔哩视频和音频的 CDN 。
 // @license      MIT
 // @match        https://www.bilibili.com/video/*
@@ -95,67 +95,71 @@
     return port === defaultPort ? host.slice(0, colon) : host;
   }
 
-  function mediaHost(url, base = MAIN_URL) {
+  const MEDIA_URL =
+    /^(?:https?:)?\/\/([^/?#\\\s]+)\/[^?#\\\s]*\.(?:m4s|mp4|flv|m4a)(?=[?#]|$)/i;
+  const RESOURCE_URL = /^(?:https?:)?\/\/([^/?#\\\s]+)\/v1\/resource/i;
+
+  // 其他域名的原始媒体地址只能原样回退，不得用作模板或锁定目标。
+  function playbackHost(url, base = MAIN_URL) {
     if (typeof url !== "string") return "";
-    const match =
-      /^(?:https?:)?\/\/([^/?#\\\s]+)\/[^?#\\\s]*\.(?:m4s|mp4|flv|m4a)(?=[?#]|$)/i.exec(
-        url,
-      );
+    const match = MEDIA_URL.exec(url) || RESOURCE_URL.exec(url);
     if (!match) return "";
     const host = hostKey(match[1].toLowerCase(), url, base);
-    return validHost(host) ? host : "";
+    if (validHost(host)) return host;
+    if (!/^(?:[a-z0-9-]+\.)+[a-z0-9-]+(?::\d{1,5})?$/.test(host)) return "";
+    try {
+      return new URL(url, base).host === host ? host : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function mediaHost(url, base) {
+    const host = playbackHost(url, base);
+    return validHost(host) && MEDIA_URL.test(url) ? host : "";
   }
 
   // 仅识别播放来源。IPv4 和 .net 并不因此成为可锁定的目标。
-  function resourceHost(url, base = MAIN_URL) {
-    if (typeof url !== "string") return "";
-    const match =
-      /^(?:https?:)?\/\/([^/?#\\\s:]+)(?::(\d{1,5}))?\/v1\/resource/i.exec(url);
-    if (!match || Number(match[2]) > 65535) return "";
-    const name = match[1].toLowerCase();
-    const ipv4 =
-      /^(?:\d{1,3}\.){3}\d{1,3}$/.test(name) &&
-      name.split(".").every((n) => Number(n) <= 255 && String(Number(n)) === n);
-    if (
-      !ipv4 &&
-      !/^(?:[a-z0-9-]+\.)*mcdn\.bilivideo\.(?:com|cn|net)$/.test(name)
-    )
-      return "";
-    return match[2] ? hostKey(name + ":" + match[2], url, base) : name;
+  function resourceHost(url, base) {
+    if (typeof url !== "string" || !RESOURCE_URL.test(url)) return "";
+    const host = playbackHost(url, base);
+    const name = host.split(":")[0];
+    return validHost(host) ||
+      /^(?:\d{1,3}\.){3}\d{1,3}$/.test(name) ||
+      /^(?:[a-z0-9-]+\.)*mcdn\.bilivideo\.net$/.test(name)
+      ? host
+      : "";
   }
 
-  const playbackHost = (url, base) =>
-    resourceHost(url, base) || mediaHost(url, base);
   const isMirror = (host) => /^upos-(?:sz|hz|bstar)-mirror/.test(host);
-  const isSegment = (url) => url && /\.m4s$/i.test(url.split(/[?#]/, 1)[0]);
+  const isSegment = (url) =>
+    url && !RESOURCE_URL.test(url) && /\.m4s$/i.test(url.split(/[?#]/, 1)[0]);
   const preferMirror = (urls) =>
     urls.find((url) => isMirror(mediaHost(url))) || urls[0];
   const MCDN = "MCDN · PCDN";
+  const FALLBACK_ORDER = ["TF", "Mirror", "BCache", "UPOS", MCDN, "PCDN"];
 
   function cdnType(host, urls = []) {
     const name = host.split(":")[0].toLowerCase();
-    if (name.includes("mcdn")) return MCDN;
+    if (/^upos-tf-all-/.test(name)) return "TF";
+    if (isMirror(name)) return "Mirror";
     const os = new Set();
     for (const url of urls) {
-      if (resourceHost(url)) return MCDN;
       for (const value of new URL(url, MAIN_URL).searchParams.getAll("os"))
         os.add(value.toLowerCase());
     }
-    if (os.has("mcdn")) return MCDN;
-    if (/^upos-tf-all-/.test(name)) return "TF";
-    if (os.has("bcache")) return "BCache";
-    if (os.has("upos")) return "UPOS";
-    if (isMirror(name)) return "Mirror";
-    if (/^cn-[a-z0-9-]+\.bilivideo\.(?:com|cn)$/.test(name)) return "BCache";
-    if (/^upos-sz-estg[a-z0-9-]*\.bilivideo\.com$/.test(name)) return "UPOS";
-    return "未知";
+    if (os.has("bcache") || /^cn-[a-z0-9-]+\.bilivideo\.(?:com|cn)$/.test(name))
+      return "BCache";
+    if (os.has("upos") || /^upos-sz-estg[a-z0-9-]*\.bilivideo\.com$/.test(name))
+      return "UPOS";
+    return /(^|\.)mcdn\.bilivideo\.(com|cn)$/.test(name) ? MCDN : "PCDN";
   }
 
   function switchUrl(url, target, track) {
     const resource = resourceHost(url, track?.base);
     const from = resource || mediaHost(url, track?.base);
     if (!from || !validHost(target) || from === target) return url;
-    // Akamai 只用同轨备用地址。特殊 MCDN 路径即使以 .m4s 结尾也不能直接换主机。
+    // Akamai 只用同轨备用地址。特殊路径即使以 .m4s 结尾也不能直接换主机。
     if (target === AKAMAI) return track?.akamai || url;
     if (resource || from === AKAMAI) {
       if (!track?.regular) return url;
@@ -173,8 +177,8 @@
       const fields = {};
       for (const key of [...keys, "backupUrl", "backup_url"]) {
         const value = item[key];
-        if (Array.isArray(value) && key.startsWith("backup"))
-          fields[key] = value.slice();
+        if (key.startsWith("backup") && key in item)
+          fields[key] = Array.isArray(value) ? value.slice() : null;
         else if (typeof value === "string" && keys.includes(key))
           fields[key] = value;
       }
@@ -186,9 +190,10 @@
       ].filter(known);
       const urls = [...new Set([...primary, ...backups])];
       if (!urls.length) return;
-      const regular = urls.filter(
-        (url) => !resourceHost(url, base) && mediaHost(url, base) !== AKAMAI,
-      );
+      const regular = urls.filter((url) => {
+        const host = mediaHost(url, base);
+        return host && host !== AKAMAI && !resourceHost(url, base);
+      });
       const akamai = backups.filter((url) => mediaHost(url, base) === AKAMAI);
       const secure = (url) =>
         isSegment(url) && protocol(url, base) === "https:";
@@ -196,6 +201,7 @@
         base,
         urls,
         primary: primary[0],
+        primaryUrls: primary,
         regular: preferMirror(regular),
         akamai: akamai[0],
         segment: preferMirror(regular.filter(secure)),
@@ -247,27 +253,59 @@
     return entries;
   }
 
+  // Map 按原始主备顺序保留每台主机的首个完整地址，同类节点保持该顺序。
+  function fallbackUrls(track, excluded) {
+    const chain = [];
+    for (const [host, urls] of groupUrls([track])) {
+      if (excluded.has(host)) continue;
+      const priority = FALLBACK_ORDER.indexOf(cdnType(host, urls));
+      chain.push({ url: urls[0], priority });
+    }
+    return chain
+      .sort((a, b) => a.priority - b.priority)
+      .map((item) => item.url);
+  }
+
+  function sameField(a, b) {
+    return (
+      a === b ||
+      (Array.isArray(a) &&
+        Array.isArray(b) &&
+        a.length === b.length &&
+        a.every((url, i) => url === b[i]))
+    );
+  }
+
   function commitTracks(entries, target) {
     if (!validHost(target)) return false;
     let changed = false;
     for (const { item, fields, track } of entries) {
-      const rewrite = (url) => switchUrl(url, target, track);
-      for (const [key, value] of Object.entries(fields)) {
-        const next = Array.isArray(value) ? value.map(rewrite) : rewrite(value);
-        if (
-          Array.isArray(value)
-            ? next.every((url, i) => url === value[i])
-            : next === value
-        )
-          continue;
+      function write(key, next) {
+        if (sameField(fields[key], next)) return;
         try {
-          if (!Reflect.set(item, key, next)) continue;
-          fields[key] = next;
+          if (!Reflect.set(item, key, next)) return;
+          // setter 可能静默拒写。回退排除项和回写快照都以实际结果为准。
+          const value = item[key];
+          if (sameField(fields[key], value)) return;
+          fields[key] = Array.isArray(value) ? value.slice() : value;
           changed = true;
         } catch {
           /* 只读字段或拒绝赋值的 setter 不影响其他字段。 */
         }
       }
+      const excluded = new Set();
+      const backupKeys = [];
+      for (const [key, value] of Object.entries(fields)) {
+        if (key.startsWith("backup")) {
+          backupKeys.push(key);
+          continue;
+        }
+        write(key, switchUrl(value, target, track));
+        excluded.add(playbackHost(fields[key], track.base));
+      }
+      if (!backupKeys.length) backupKeys.push("backupUrl");
+      const chain = fallbackUrls(track, excluded);
+      for (const key of backupKeys) write(key, chain.slice());
     }
     return changed;
   }
@@ -397,6 +435,33 @@
       ]);
     }
 
+    function rolesFor(links, key) {
+      if (!links.has(key)) links.set(key, { backups: [] });
+      return links.get(key);
+    }
+
+    function indexLinks(links, entries) {
+      for (const { track, fields } of entries) {
+        for (const url of track.urls) {
+          const key = new URL(url, track.base).href;
+          const inChain =
+            fields.backupUrl?.includes(url) || fields.backup_url?.includes(url);
+          const match = { url, key, track, inChain };
+          const primary = track.primaryUrls.includes(url);
+          const source = rolesFor(links, key);
+          if (primary) source.main ??= match;
+          if (!primary || inChain) source.backups.push(match);
+
+          const next = switchUrl(url, state.locked, track);
+          if (next === url) continue;
+          const alias = rolesFor(links, new URL(next, track.base).href);
+          // 旧备用别名仅用于解锁恢复，不能覆盖真实主备地址或参与锁定选路。
+          if (primary) alias.main ??= match;
+          else alias.restore ??= match;
+        }
+      }
+    }
+
     function inspect(data, request = begin(), refresh = false) {
       try {
         navigate();
@@ -435,23 +500,12 @@
           if (root[key] != null) ids[key] = String(root[key]);
         }
         const tracks = entries.map((entry) => entry.track);
-        const links = new Map();
-        for (const track of tracks) {
-          for (const url of track.urls) {
-            const entry = { url, track };
-            // 精确地址冲突时主地址先登记，恢复默认时优先使用主地址。
-            for (const value of [url, switchUrl(url, state.locked, track)]) {
-              const key = new URL(value, track.base).href;
-              if (!links.has(key)) links.set(key, entry);
-            }
-          }
-        }
         const record = {
           ...request,
           ids,
           input,
           tracks,
-          links,
+          links: new Map(),
           received: generation,
         };
         const samePage = request.generation === generation;
@@ -471,6 +525,7 @@
         if (recent.length > 6) recent.pop();
         if (!recent.includes(record)) return false;
         record.changed = commitTracks(entries, state.locked);
+        indexLinks(record.links, entries);
         record.output = record.changed ? snapshot(entries, identity) : input;
         const pending =
           request.api && (newContent || current?.used) && matches !== true;
@@ -505,14 +560,29 @@
       navigate();
       const key = absolute(url);
       for (const record of recent) {
-        const match = record.links.get(key);
+        const roles = record.links.get(key);
+        if (!roles) continue;
+        const { main, backups, restore } = roles;
+        // 原主地址也可能排入回退链。看到该轨改写后的主请求前，优先按缓存的
+        // 原主地址选路；之后允许播放器回退，包括同一备用上的后续 Range。
+        const fallback =
+          state.locked &&
+          backups.find((b) => b.inChain && b.track.requestedLock === state.locked);
+        const match =
+          fallback || main || backups[0] || (!state.locked && restore);
         if (!match) continue;
-        const next = switchUrl(match.url, state.locked, match.track);
+        const useMain = main && !fallback;
+        let next = url;
+        if (useMain) next = switchUrl(match.url, state.locked, match.track);
+        else if (match === restore) next = match.url;
         const routed = absolute(next);
         const send = routed === key ? url : rebuild(next);
         if (!send) return url;
-        if (state.locked && routed !== key && match.url === match.track.primary)
-          record.links.set(routed, match);
+        if (state.locked && useMain) {
+          if (key !== match.key) match.track.requestedLock = state.locked;
+          if (routed !== key) rolesFor(record.links, routed).main ??= match;
+        }
+        match.track.current = playbackHost(next, match.track.base);
         if (
           !current &&
           record.prefetch &&
@@ -529,11 +599,7 @@
         ) {
           record.used = true;
           record.prefetch = false;
-          activate(
-            record,
-            playbackHost(next, match.track.base),
-            record !== current,
-          );
+          activate(record, match.track.current, record !== current);
         }
         return send;
       }
@@ -683,6 +749,11 @@
     return {
       fetch: originalFetch.bind(page),
       navigate,
+      setLock(host) {
+        state.locked = host;
+        for (const record of recent)
+          for (const track of record.tracks) track.requestedLock = "";
+      },
       refresh() {
         if (initialRequest) inspect(initial, initialRequest, true);
       },
@@ -868,7 +939,7 @@
   }
 
   // 只按改写前的主备地址归组，同一主机的所有 os 参数共同决定类型。
-  function videoHosts(tracks) {
+  function groupUrls(tracks) {
     const grouped = new Map();
     for (const track of tracks) {
       for (const url of track.urls) {
@@ -878,8 +949,12 @@
         grouped.get(host).push(url);
       }
     }
+    return grouped;
+  }
+
+  function videoHosts(tracks) {
     return new Map(
-      [...grouped].map(([host, urls]) => [host, cdnType(host, urls)]),
+      [...groupUrls(tracks)].map(([host, urls]) => [host, cdnType(host, urls)]),
     );
   }
 
@@ -1035,7 +1110,7 @@
     setup.styled = true;
 
     function lock(host) {
-      state.locked = host;
+      player.setLock(host);
       GM_setValue("lockedHost", host);
       message = host
         ? "已锁定，切换清晰度或刷新可重新取流。"
@@ -1073,7 +1148,7 @@
       const type = document.createElement("span");
       type.textContent = observedType ?? cdnType(host);
       type.className =
-        type.textContent === MCDN ? "cdn-type cdn-pcdn" : "cdn-type";
+        type.textContent.endsWith("PCDN") ? "cdn-type cdn-pcdn" : "cdn-type";
       const note = document.createElement("span");
       const info = [];
       if (host === view.current) info.push("最近请求");
@@ -1121,9 +1196,12 @@
           playbackHost(switchUrl(t.primary, state.locked, t), t.base) ===
           state.locked,
       );
-      if (ready.length === primary.length) return "主流可使用所选节点。";
+      if (ready.length === primary.length)
+        return "主流可指向所选节点，是否回退由播放器决定。";
       const reason =
-        state.locked === AKAMAI ? "缺少同轨 Akamai 备用" : "缺少同轨普通模板";
+        state.locked === AKAMAI
+          ? "无可用的同轨 Akamai 备用"
+          : "无可用的同轨普通模板";
       return (ready.length ? "部分主流" : "主流") + reason + "，保留原地址。";
     }
 
@@ -1401,7 +1479,7 @@
     if (!setup.authorized) {
       const saved = GM_getValue("lockedHost", "");
       if (validHost(saved)) {
-        state.locked = saved;
+        setup.player.setLock(saved);
         setup.player.refresh();
       }
       setup.authorized = true;
