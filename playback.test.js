@@ -73,16 +73,16 @@ test("类型结合主机和原始 os 参数，os=mcdn 不再覆盖可靠类型",
     ["cn-hk-eq-bcache-01.bilivideo.com", "BCache"],
     ["cn-edge.bilivideo.cn:80", "BCache"],
     ["upos-sz-estgoss.bilivideo.com", "UPOS"],
-    ["upos-sz-upcdnbda2.bilivideo.com", "PCDN"],
-    ["edge.mcdn.bilivideo.cn:4483", "MCDN · PCDN"],
-    [edge, "PCDN"],
+    ["upos-sz-upcdnbda2.bilivideo.com", "MCDN/PCDN"],
+    ["edge.mcdn.bilivideo.cn:4483", "MCDN/PCDN"],
+    [edge, "MCDN/PCDN"],
   ])
     assert.equal(cdnType(host), expected, host);
   const urls = (host, ...queries) =>
     queries.map((q) => "//" + host + "/v.m4s?" + q);
   assert.equal(cdnType(edge, urls(edge, "a=1&os=bcache")), "BCache");
   assert.equal(cdnType(edge, urls(edge, "os=upos")), "UPOS");
-  assert.equal(cdnType(edge, urls(edge, "path=os=mcdn#os=mcdn")), "PCDN");
+  assert.equal(cdnType(edge, urls(edge, "path=os=mcdn#os=mcdn")), "MCDN/PCDN");
   assert.equal(cdnType(tf, urls(tf, "os=upos")), "TF");
   assert.equal(cdnType(ali, urls(ali, "os=upos&os=mcdn")), "Mirror");
   const conflict = urls(edge, "os=upos", "os=MCDN", "os=bcache");
@@ -90,13 +90,13 @@ test("类型结合主机和原始 os 参数，os=mcdn 不再覆盖可靠类型",
   assert.equal(cdnType(edge, conflict.reverse()), "BCache");
 });
 
-test("只有独立 mcdn 标签紧邻 bilivideo.com/cn 域尾才标 MCDN · PCDN", () => {
+test("mcdn 域尾、IP、特殊路径和陌生域名均回落为同一类型", () => {
   for (const host of [
     "mcdn.bilivideo.com",
     "MCDN.BILIVIDEO.CN:8443",
     "a.b.mcdn.bilivideo.com:4483",
   ])
-    assert.equal(cdnType(host), "MCDN · PCDN", host);
+    assert.equal(cdnType(host), "MCDN/PCDN", host);
   for (const host of [
     "x.mcdn.bilivideo.net",
     "192.0.2.8:8080",
@@ -106,7 +106,7 @@ test("只有独立 mcdn 标签紧邻 bilivideo.com/cn 域尾才标 MCDN · PCDN"
     "other.example.org",
   ]) {
     const url = "//" + host + "/v1/resource?os=mcdn";
-    assert.equal(cdnType(host, [url]), "PCDN", host);
+    assert.equal(cdnType(host, [url]), "MCDN/PCDN", host);
   }
   assert.equal(cdnType("cn-mcdn.bilivideo.cn"), "BCache");
 });
@@ -116,7 +116,7 @@ const ipStream = "http://192.0.2.8:8080/v1/resource/part?x=1";
 const resourceSegment = "//edge.mcdn.bilivideo.com/v1/resource/part.m4s?x=2";
 const otherMedia = "https://cn-edge.bilivideo.cn/stream.m4s?x=3";
 
-test("各清晰度、视频、音频、杜比、无损和 durl 独立回退，未锁定不改主备字段", () => {
+test("各清晰度、视频、音频、杜比、无损和 durl 独立回退，未锁定也整理回退顺序", () => {
   const v = { baseUrl: video, backupUrl: [mcdn, otherMedia] };
   const a = { base_url: audio, backup_url: [ipStream, overseas] };
   const hd = { baseUrl: otherMedia };
@@ -132,9 +132,20 @@ test("各清晰度、视频、音频、杜比、无损和 durl 独立回退，�
     },
     durl: [part],
   };
-  const before = structuredClone(data);
-  rewritePlayInfo(data, "");
-  assert.deepEqual(data, before);
+  const unlocked = structuredClone(data);
+  rewritePlayInfo(unlocked, "");
+  assert.deepEqual(unlocked, {
+    dash: {
+      video: [
+        { baseUrl: video, backupUrl: [otherMedia, mcdn] },
+        { baseUrl: otherMedia, backupUrl: [] },
+      ],
+      audio: [{ base_url: audio, backup_url: [overseas, ipStream] }],
+      dolby: { audio: [{ baseUrl: audio, backup_url: [mcdn] }] },
+      flac: { audio: { base_url: video, backupUrl: [ipStream] } },
+    },
+    durl: [part],
+  });
   rewritePlayInfo(data, alib);
   for (const item of [v, hd, a, dolby, flac, part])
     assert.equal(new URL(item.baseUrl ?? item.base_url ?? item.url).host, alib);
@@ -147,7 +158,7 @@ test("各清晰度、视频、音频、杜比、无损和 durl 独立回退，�
   assert.deepEqual(part.backup_url, [overseas, otherMedia]);
 });
 
-test("回退按六类稳定排序，按 Host 首次出现去重，排除最终主机，同步两种字段", () => {
+test("四类优先，未命中组保持下发顺序，按 Host 首次去重并同步双字段", () => {
   const tf = "//upos-tf-all-tx.bilivideo.com/v.m4s?os=mcdn";
   const upos = "https://edge.bilivideo.com/video.m4s?os=upos";
   const pcdn = "https://edge-mcdn.bilivideo.com/part.m4s?os=mcdn";
@@ -169,8 +180,8 @@ test("回退按六类稳定排序，按 Host 首次出现去重，排除最终�
     otherPort,
     otherMedia,
     upos,
-    mcdn,
     pcdn,
+    mcdn,
     ipStream,
   ];
   assert.equal(item.baseUrl, video.replace(ali, alib));
@@ -178,7 +189,7 @@ test("回退按六类稳定排序，按 Host 首次出现去重，排除最终�
   assert.deepEqual(item.backup_url, expected);
 });
 
-test("特殊路径与陌生域名可原样回退，不能当作普通模板或扩大锁定范围", () => {
+test("无替代时特殊路径与陌生域名原样回退，不能当作普通模板或扩大锁定范围", () => {
   const foreign = "https://edge.example.org/part.m4s";
   const foreignResource = "https://cache.example.org/v1/resource";
   const resource = "https://odd.bilivideo.com/v1/resource/part.m4s";
@@ -188,7 +199,7 @@ test("特殊路径与陌生域名可原样回退，不能当作普通模板或�
   };
   const tracks = rewritePlayInfo({ dash: { video: [item] } }, alib);
   assert.equal(item.baseUrl, resource);
-  assert.deepEqual(item.backupUrl, [mcdn, foreign, foreignResource]);
+  assert.deepEqual(item.backupUrl, [foreign, mcdn, foreignResource]);
   assert.equal(sampleFor(tracks, alib), "");
   assert.ok(!candidates({ tracks }).includes("edge.example.org"));
   assert.ok(!candidates({ tracks }).includes("cache.example.org"));
@@ -244,7 +255,7 @@ test("主字段拒写时按实际主机去重，备用拒写或禁止扩展时�
   assert.ok(!("backupUrl" in last));
 });
 
-test("特殊 MCDN 主备仅在锁定后使用同轨 Mirror 模板，保留原始来源和签名格式", () => {
+test("特殊主流提升同轨 Mirror，锁定后使用同轨普通模板，保留原始来源和签名格式", () => {
   for (const source of [
     mcdn,
     ipStream,
@@ -263,14 +274,20 @@ test("特殊 MCDN 主备仅在锁定后使用同轨 Mirror 模板，保留原始
       ads: { durl: [{ url: source }] },
     };
     const initial = structuredClone(data);
+    const tail = source === mcdn ? [source] : [source, mcdn];
     for (const target of [
       "",
       "invalid",
       "192.0.2.8:8080",
       "edge.mcdn.bilivideo.net",
     ]) {
-      const tracks = rewritePlayInfo(data, target);
-      assert.deepEqual(data, initial);
+      const copy = structuredClone(data);
+      const tracks = rewritePlayInfo(copy, target);
+      assert.deepEqual(copy.dash.video[0], {
+        baseUrl: video,
+        backupUrl: [otherMedia, ...tail],
+        backup_url: [otherMedia, ...tail],
+      });
       assert.equal(tracks[0].urls[0], source);
       assert.equal(tracks[0].regular, video);
       assert.equal(sampleFor(tracks, alib), video.replace(ali, alib));
@@ -279,10 +296,7 @@ test("特殊 MCDN 主备仅在锁定后使用同轨 Mirror 模板，保留原始
     const [track] = rewritePlayInfo(data, alib);
     assert.equal(track.urls[0], source);
     assert.equal(item.baseUrl, video.replace(ali, alib));
-    const expected = [video, otherMedia];
-    if (source === resourceSegment) expected.push(source);
-    expected.push(mcdn);
-    if (source !== resourceSegment && source !== mcdn) expected.push(source);
+    const expected = [video, otherMedia, ...tail];
     assert.deepEqual(item.backupUrl, expected);
     assert.deepEqual(item.backup_url, expected);
     assert.equal(data.cover, source);
@@ -290,7 +304,7 @@ test("特殊 MCDN 主备仅在锁定后使用同轨 Mirror 模板，保留原始
   }
 });
 
-test("特殊主流缺模板时保持原样，不借用其他轨道，Akamai 只提升同轨备用", () => {
+test("特殊主流不借用其他轨道，缺锁定模板时仍优先提升同轨四类备用", () => {
   for (const target of [alib, AKAMAI]) {
     const videoTracks = [
       { base_url: resourceSegment },
@@ -305,29 +319,27 @@ test("特殊主流缺模板时保持原样，不借用其他轨道，Akamai 只�
     };
     const tracks = rewritePlayInfo(data, target);
     assert.equal(videoTracks[0].base_url, resourceSegment);
-    assert.deepEqual(videoTracks[0].backupUrl, []);
+    assert.ok(!("backupUrl" in videoTracks[0]));
     assert.equal(tracks[0].regular, undefined);
     assert.equal(sampleFor([tracks[0]], alib), "");
     assert.equal(sampleFor([tracks[0]], AKAMAI), "");
-    assert.equal(videoTracks[1].baseUrl, target === AKAMAI ? overseas : mcdn);
-    assert.deepEqual(videoTracks[1].backup_url, [
-      target === AKAMAI ? mcdn : overseas,
-    ]);
+    assert.equal(videoTracks[1].baseUrl, overseas);
+    assert.deepEqual(videoTracks[1].backup_url, [mcdn]);
     assert.equal(sampleFor([tracks[1]], alib), "");
     assert.equal(
       videoTracks[2].baseUrl,
       target === AKAMAI
-        ? ipStream
+        ? otherMedia
         : otherMedia.replace("cn-edge.bilivideo.cn", alib),
     );
     assert.deepEqual(
       videoTracks[2].backupUrl,
-      target === AKAMAI ? [otherMedia] : [otherMedia, ipStream],
+      target === AKAMAI ? [ipStream] : [otherMedia, ipStream],
     );
   }
 });
 
-test("durl 主流使用同轨普通模板，普通 MCDN 分片仍可换主机，测速另选可用的 m4s", () => {
+test("durl 主流使用同轨普通模板，只有未命中节点的普通分片不改写、不测速", () => {
   const ordinary = "https://edge.mcdn.bilivideo.cn:4483/plain.m4s?os=mcdn";
   const mp4 = video.replace(".m4s", ".mp4");
   const durl = [
@@ -336,18 +348,29 @@ test("durl 主流使用同轨普通模板，普通 MCDN 分片仍可换主机，
   ];
   const tracks = rewritePlayInfo({ result: { durl } }, alib);
   assert.equal(durl[0].url, mp4.replace(ali, alib));
-  assert.equal(durl[1].url, "https://" + alib + "/plain.m4s?os=mcdn");
-  assert.deepEqual(durl[0].backup_url, [mp4, ordinary, ipStream]);
-  assert.deepEqual(durl[1].backupUrl, [ordinary]);
-  assert.equal(sampleFor([tracks[0]], alib), durl[1].url);
+  assert.equal(durl[1].url, ordinary);
+  assert.deepEqual(durl[0].backup_url, [mp4, ipStream, ordinary]);
+  assert.deepEqual(durl[1].backupUrl, [mcdn]);
+  assert.equal(sampleFor([tracks[0]], alib), "");
+  assert.equal(sampleFor(tracks, alib), "");
 });
 
-test("无关主机、无效 IP 和伪装的资源路径不触发特殊主流替换", () => {
+test("陌生域名的已登记资源可替代，无效 IP 和伪装的资源路径不触发替换", () => {
+  for (const host of ["edge.mcdn.bilivideo.cn.example.org", "example.org"]) {
+    const item = {
+      baseUrl: "https://" + host + "/v1/resource",
+      backupUrl: [video],
+    };
+    rewritePlayInfo({ dash: { video: [item] } }, alib);
+    assert.equal(item.baseUrl, video.replace(ali, alib));
+    assert.deepEqual(item.backupUrl, [
+      video,
+      "https://" + host + "/v1/resource",
+    ]);
+  }
   for (const url of [
-    "https://edge.mcdn.bilivideo.cn.example.org/v1/resource",
     "https://999.0.2.1/v1/resource",
     "https://192.0.2.1:99999/v1/resource",
-    "https://example.org/v1/resource",
     "https://edge.mcdn.bilivideo.com/other?to=/v1/resource",
   ]) {
     const item = { baseUrl: url, backupUrl: [video] };
@@ -448,7 +471,7 @@ test("多层播放数据包含 DASH、杜比、无损音频、分段 durl 及两
   assert.equal(sampleFor(tracks, cos), video.replace(ali, cos));
 });
 
-test("未锁定时只采集真实节点，与内置列表、历史锁定节点去重合并", () => {
+test("未锁定时只列内置与当前可锁定节点，原始 os 参数可命中动态节点", () => {
   const extra = "edge.example.bilivideo.cn:4483";
   const locked = "another.bilivideo.com";
   const input = {
@@ -458,7 +481,11 @@ test("未锁定时只采集真实节点，与内置列表、历史锁定节点�
           null,
           {
             baseUrl: audio,
-            backup_url: [audio, video.replace(ali, extra), "invalid"],
+            backup_url: [
+              audio,
+              video.replace(ali, extra).replace("#part", "&os=upos#part"),
+              "invalid",
+            ],
           },
         ],
       },
@@ -466,11 +493,13 @@ test("未锁定时只采集真实节点，与内置列表、历史锁定节点�
   };
   const before = structuredClone(input);
   const tracks = rewritePlayInfo(input, "");
-  assert.deepEqual(before, input);
+  assert.deepEqual(input.result.dash.audio[1].backup_url, [
+    before.result.dash.audio[1].backup_url[1],
+  ]);
   const hosts = candidates({ tracks, locked });
   assert.equal(HOSTS.length, 26);
-  assert.equal(hosts.length, HOSTS.length + 2);
-  assert.deepEqual(new Set(hosts), new Set([...HOSTS, extra, locked]));
+  assert.equal(hosts.length, HOSTS.length + 1);
+  assert.deepEqual(new Set(hosts), new Set([...HOSTS, extra]));
   assert.equal(sampleFor(tracks, extra), audio.replace(cos, extra));
   assert.deepEqual(rewritePlayInfo(null, ali), []);
   assert.deepEqual(rewritePlayInfo({ data: { durl: [null, {}] } }, ali), []);
@@ -490,9 +519,9 @@ test("未测速时按厂商和主机名排序，播放数据顺序、重复地�
     AKAMAI,
     ...mirrors("aliov", "bdov", "cosov", "hwov"),
   ];
-  const a = "a.bilivideo.cn:4483",
-    m = "m.bilivideo.com",
-    z = "z.bilivideo.com";
+  const a = "cn-a.bilivideo.cn:4483",
+    m = "cn-m.bilivideo.com",
+    z = "cn-z.bilivideo.com";
   const urls = [
     overseas,
     audio,
@@ -503,7 +532,7 @@ test("未测速时按厂商和主机名排序，播放数据顺序、重复地�
   assert.deepEqual(candidates({ tracks: [], locked: "invalid" }), expected);
   for (const order of [urls, urls.slice().reverse()]) {
     const tracks = [{ urls: order }];
-    assert.deepEqual(candidates({ tracks, locked: m }), [...expected, a, m, z]);
+    assert.deepEqual(candidates({ tracks, locked: m }), [...expected, a, z]);
     for (const locked of [cos, z, ""]) {
       assert.deepEqual(candidates({ tracks, locked }), [...expected, a, z]);
     }
@@ -608,4 +637,80 @@ test("D6 只读备用字段、冻结和抛错轨道不妨碍其他可写地址",
   assert.equal(frozen.base_url, audio);
   assert.equal(last.baseUrl, audio);
   assert.equal(tracks.length, 3);
+});
+
+test("未锁定时只提升未命中主流，按 TF、Mirror、BCache、UPOS 依次取同轨首选", () => {
+  const tf = "//upos-tf-all-hw.bilivideo.com/t.m4s?part=1";
+  const upos = "//edge.bilivideo.cn/u.m4s?os=upos";
+  const ordered = [tf, video, otherMedia, upos];
+  for (let i = 0; i < ordered.length; i++) {
+    const backups = ordered.slice(i).reverse();
+    const item = {
+      baseUrl: mcdn,
+      base_url: ipStream,
+      backupUrl: [ipStream, ...backups],
+      backup_url: [mcdn, ...backups],
+    };
+    const kept = { baseUrl: upos, backupUrl: [tf, mcdn, video] };
+    rewritePlayInfo({ dash: { video: [item, kept] } }, "");
+    assert.equal(item.baseUrl, ordered[i]);
+    assert.equal(item.base_url, ordered[i]);
+    assert.deepEqual(item.backupUrl, [...ordered.slice(i + 1), mcdn, ipStream]);
+    assert.deepEqual(item.backup_url, item.backupUrl);
+    assert.deepEqual(kept, { baseUrl: upos, backupUrl: [tf, video, mcdn] });
+  }
+});
+
+test("无替代轨道在未锁定和有效锁定下均保留双主备、空值、重复、字段缺失和顺序", () => {
+  const odd = "//odd.bilivideo.com/test.m4s";
+  for (const target of ["", alib, AKAMAI]) {
+    const data = {
+      dash: {
+        video: [
+          {
+            baseUrl: odd,
+            base_url: ipStream,
+            backupUrl: [mcdn, odd, ipStream, odd],
+            backup_url: [odd, mcdn],
+          },
+        ],
+        audio: [{ baseUrl: ipStream, backup_url: null }],
+        dolby: { audio: [{ base_url: mcdn }] },
+        flac: { audio: { baseUrl: odd, backupUrl: [] } },
+      },
+      durl: [{ url: mcdn, backup_url: [ipStream] }, { url: odd }],
+    };
+    const before = structuredClone(data);
+    const originalChain = data.dash.video[0].backupUrl;
+    const tracks = rewritePlayInfo(data, target);
+    assert.deepEqual(data, before);
+    assert.equal(data.dash.video[0].backupUrl, originalChain);
+    assert.equal(sampleFor(tracks, ali), "");
+    assert.deepEqual(
+      candidates({ tracks, locked: "odd.bilivideo.com" }),
+      HOSTS,
+    );
+  }
+});
+
+test("未命中节点不能作为锁定或测速目标，原始 os 命中只在有依据时有效", () => {
+  const odd = "odd.bilivideo.com";
+  const edge = "edge.bilivideo.cn";
+  const backup = "//" + edge + "/v.m4s?os=bcache";
+  for (const host of [odd, "edge.mcdn.bilivideo.cn:4483", "edge.example.org"]) {
+    const item = { baseUrl: video, backupUrl: [mcdn, backup] };
+    const tracks = rewritePlayInfo({ dash: { video: [item] } }, host);
+    assert.equal(item.baseUrl, video);
+    assert.deepEqual(item.backupUrl, [backup, mcdn]);
+    assert.equal(switchUrl(video, host), video);
+    assert.equal(sampleFor(tracks, host), "");
+    assert.deepEqual(candidates({ tracks, locked: host }), [...HOSTS, edge]);
+  }
+  const item = { baseUrl: video, backupUrl: [backup] };
+  rewritePlayInfo({ dash: { video: [item] } }, edge);
+  assert.equal(item.baseUrl, video.replace(ali, edge));
+  assert.deepEqual(item.backupUrl, [video]);
+  const fresh = { baseUrl: video };
+  rewritePlayInfo({ dash: { video: [fresh] } }, edge);
+  assert.equal(fresh.baseUrl, video);
 });

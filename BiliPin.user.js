@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BiliPin
 // @namespace    BiliPin
-// @version      1.3.0
+// @version      1.4.0
 // @description  手动测速、选择并锁定哔哩哔哩视频和音频的 CDN 。
 // @license      MIT
 // @match        https://www.bilibili.com/video/*
@@ -119,25 +119,13 @@
     return validHost(host) && MEDIA_URL.test(url) ? host : "";
   }
 
-  // 仅识别播放来源。IPv4 和 .net 并不因此成为可锁定的目标。
-  function resourceHost(url, base) {
-    if (typeof url !== "string" || !RESOURCE_URL.test(url)) return "";
-    const host = playbackHost(url, base);
-    const name = host.split(":")[0];
-    return validHost(host) ||
-      /^(?:\d{1,3}\.){3}\d{1,3}$/.test(name) ||
-      /^(?:[a-z0-9-]+\.)*mcdn\.bilivideo\.net$/.test(name)
-      ? host
-      : "";
-  }
-
   const isMirror = (host) => /^upos-(?:sz|hz|bstar)-mirror/.test(host);
   const isSegment = (url) =>
     url && !RESOURCE_URL.test(url) && /\.m4s$/i.test(url.split(/[?#]/, 1)[0]);
   const preferMirror = (urls) =>
     urls.find((url) => isMirror(mediaHost(url))) || urls[0];
-  const MCDN = "MCDN · PCDN";
-  const FALLBACK_ORDER = ["TF", "Mirror", "BCache", "UPOS", MCDN, "PCDN"];
+  const UNMATCHED = "MCDN/PCDN";
+  const FALLBACK_ORDER = ["TF", "Mirror", "BCache", "UPOS", UNMATCHED];
 
   function cdnType(host, urls = []) {
     const name = host.split(":")[0].toLowerCase();
@@ -152,20 +140,37 @@
       return "BCache";
     if (os.has("upos") || /^upos-sz-estg[a-z0-9-]*\.bilivideo\.com$/.test(name))
       return "UPOS";
-    return /(^|\.)mcdn\.bilivideo\.(com|cn)$/.test(name) ? MCDN : "PCDN";
+    return UNMATCHED;
   }
 
-  function switchUrl(url, target, track) {
-    const resource = resourceHost(url, track?.base);
-    const from = resource || mediaHost(url, track?.base);
-    if (!from || !validHost(target) || from === target) return url;
+  // 仅靠 os 参数命中的主机，每份播放数据都需重新确认。
+  function lockTarget(host, observed) {
+    return validHost(host) &&
+      (observed?.get(host) ?? cdnType(host)) !== UNMATCHED
+      ? host
+      : "";
+  }
+
+  function switchUrl(url, target, track, observed = track?.types) {
+    const from = playbackHost(url, track?.base);
+    if (!from || from === target || !lockTarget(target, observed)) return url;
+    if (track && !track.preferred) return url;
     // Akamai 只用同轨备用地址。特殊路径即使以 .m4s 结尾也不能直接换主机。
     if (target === AKAMAI) return track?.akamai || url;
-    if (resource || from === AKAMAI) {
+    if (RESOURCE_URL.test(url) || !validHost(from) || from === AKAMAI) {
       if (!track?.regular) return url;
       url = track.regular;
     }
     return url.replace(/^((?:https?:)?\/\/)[^/]+/i, "$1" + target);
+  }
+
+  function mainUrl(url, target, track, observed) {
+    const host = playbackHost(url, track.base);
+    if (!track.preferred || !host) return url;
+    const next = switchUrl(url, target, track, observed);
+    if (next !== url || track.types.get(host) !== UNMATCHED) return next;
+    // 未命中且锁定不可用时，直接采用同轨首选的完整地址。
+    return track.preferred;
   }
 
   // 先读取主备字段和轨道身份。只在提交期间持有页面对象，历史记录只留值快照。
@@ -190,41 +195,58 @@
       ].filter(known);
       const urls = [...new Set([...primary, ...backups])];
       if (!urls.length) return;
+      const groups = groupUrls([{ urls, base }]);
+      const types = classifyHosts(groups);
+      // Map 保留主、驼峰备用、下划线备用的初见顺序。稳定排序不打乱同类。
+      const priority = (host) => FALLBACK_ORDER.indexOf(types.get(host));
+      const ordered = [...groups.keys()].sort(
+        (a, b) => priority(a) - priority(b),
+      );
+      const preferred =
+        types.get(ordered[0]) !== UNMATCHED ? groups.get(ordered[0])[0] : "";
       const regular = urls.filter((url) => {
         const host = mediaHost(url, base);
-        return host && host !== AKAMAI && !resourceHost(url, base);
+        return host && host !== AKAMAI && !RESOURCE_URL.test(url);
       });
+      const samples = regular.filter(
+        (url) => types.get(mediaHost(url, base)) !== UNMATCHED,
+      );
       const akamai = backups.filter((url) => mediaHost(url, base) === AKAMAI);
       const secure = (url) =>
         isSegment(url) && protocol(url, base) === "https:";
       const track = {
         base,
         urls,
+        types,
+        preferred,
+        ordered: ordered.map((host) => [host, groups.get(host)[0]]),
         primary: primary[0],
         primaryUrls: primary,
+        backupUrls: backups,
+        original: Object.fromEntries(keys.map((key) => [key, fields[key]])),
         regular: preferMirror(regular),
         akamai: akamai[0],
-        segment: preferMirror(regular.filter(secure)),
+        segment: preferMirror(samples.filter(secure)),
         akamaiSegment: akamai.find(secure),
-        httpRegular: regular.some((url) => isSegment(url) && !secure(url)),
+        httpRegular: samples.some((url) => isSegment(url) && !secure(url)),
         httpAkamai: akamai.some((url) => isSegment(url) && !secure(url)),
       };
-      const identity = [
+      track.identity = {
         kind,
         index,
-        part.cid,
-        part.quality,
-        item.id,
-        item.order,
-        item.codecid,
-        item.codecs,
-        item.bandwidth,
-        item.width,
-        item.height,
-        item.frameRate,
-        item.frame_rate,
-      ];
-      entries.push({ item, fields, identity, track });
+        cid: part.cid,
+        quality: part.quality,
+        id: item.id,
+        order: item.order,
+        codecid: item.codecid,
+        codecs: item.codecs,
+        bandwidth: item.bandwidth,
+        width: item.width,
+        height: item.height,
+        frameRate: item.frameRate,
+        frame_rate: item.frame_rate,
+      };
+      entries.push({ item, fields, track });
     }
     for (const root of [payload, payload?.data, payload?.result]) {
       if (!root) continue;
@@ -253,19 +275,6 @@
     return entries;
   }
 
-  // Map 按原始主备顺序保留每台主机的首个完整地址，同类节点保持该顺序。
-  function fallbackUrls(track, excluded) {
-    const chain = [];
-    for (const [host, urls] of groupUrls([track])) {
-      if (excluded.has(host)) continue;
-      const priority = FALLBACK_ORDER.indexOf(cdnType(host, urls));
-      chain.push({ url: urls[0], priority });
-    }
-    return chain
-      .sort((a, b) => a.priority - b.priority)
-      .map((item) => item.url);
-  }
-
   function sameField(a, b) {
     return (
       a === b ||
@@ -276,10 +285,11 @@
     );
   }
 
-  function commitTracks(entries, target) {
-    if (!validHost(target)) return false;
+  function commitTracks(entries, target, observed) {
     let changed = false;
     for (const { item, fields, track } of entries) {
+      // 整轨无四类时不做任何写入，连重复项、空值和字段有无都保留。
+      if (!track.preferred) continue;
       function write(key, next) {
         if (sameField(fields[key], next)) return;
         try {
@@ -295,16 +305,18 @@
       }
       const excluded = new Set();
       const backupKeys = [];
-      for (const [key, value] of Object.entries(fields)) {
+      for (const key of Object.keys(fields)) {
         if (key.startsWith("backup")) {
           backupKeys.push(key);
           continue;
         }
-        write(key, switchUrl(value, target, track));
+        write(key, mainUrl(track.original[key], target, track, observed));
         excluded.add(playbackHost(fields[key], track.base));
       }
       if (!backupKeys.length) backupKeys.push("backupUrl");
-      const chain = fallbackUrls(track, excluded);
+      const chain = track.ordered
+        .filter(([host]) => !excluded.has(host))
+        .map(([, url]) => url);
       for (const key of backupKeys) write(key, chain.slice());
     }
     return changed;
@@ -312,8 +324,9 @@
 
   function rewritePlayInfo(payload, target, base = MAIN_URL) {
     const entries = collectTracks(payload, base);
-    commitTracks(entries, target);
-    return entries.map((entry) => entry.track);
+    const tracks = entries.map((entry) => entry.track);
+    commitTracks(entries, target, videoHosts(tracks));
+    return tracks;
   }
 
   // 整轮选同一轨道。播放用的第一条 Akamai 备用未必是可测速的分片。
@@ -325,10 +338,15 @@
     );
   }
 
-  function sampleFor(tracks, host, track = selectSample(tracks)) {
-    if (!track) return "";
+  function sampleFor(
+    tracks,
+    host,
+    track = selectSample(tracks),
+    observed = videoHosts(tracks),
+  ) {
+    if (!track || !lockTarget(host, observed)) return "";
     if (host === AKAMAI) return track.akamaiSegment || "";
-    return track.segment ? switchUrl(track.segment, host, track) : "";
+    return track.segment ? switchUrl(track.segment, host, track, observed) : "";
   }
 
   const hasHttp = (track) => track.httpRegular || track.httpAkamai;
@@ -377,12 +395,24 @@
       }
     }
 
-    function activate(record, host = "", confirmed = false) {
+    function activate(record, track = null, confirmed = false) {
+      const host = track?.current ?? "";
+      const type = host
+        ? (track.types.get(host) ?? record.observed.get(host) ?? cdnType(host))
+        : "";
       if (confirmed) state.revision++;
-      if (!confirmed && current === record && host === state.current) return;
+      if (
+        !confirmed &&
+        current === record &&
+        host === state.current &&
+        type === state.currentType
+      )
+        return;
       current = record;
       state.tracks = record?.tracks ?? [];
+      state.observed = record?.observed ?? new Map();
       state.current = host;
+      state.currentType = type;
       notify();
     }
 
@@ -407,7 +437,7 @@
           matchesView(record) === true,
       );
       if (prefetched) prefetched.generation = generation;
-      activate(prefetched ?? null, "", true);
+      activate(prefetched ?? null, null, true);
     }
 
     function begin(url) {
@@ -431,7 +461,7 @@
     function snapshot(entries, identity) {
       return JSON.stringify([
         identity,
-        entries.map(({ identity, fields }) => [identity, fields]),
+        entries.map(({ track, fields }) => [track.identity, fields]),
       ]);
     }
 
@@ -440,7 +470,7 @@
       return links.get(key);
     }
 
-    function indexLinks(links, entries) {
+    function indexLinks({ links, observed }, entries) {
       for (const { track, fields } of entries) {
         for (const url of track.urls) {
           const key = new URL(url, track.base).href;
@@ -452,7 +482,9 @@
           if (primary) source.main ??= match;
           if (!primary || inChain) source.backups.push(match);
 
-          const next = switchUrl(url, state.locked, track);
+          const next = primary
+            ? mainUrl(url, state.locked, track, observed)
+            : switchUrl(url, state.locked, track, observed);
           if (next === url) continue;
           const alias = rolesFor(links, new URL(next, track.base).href);
           // 旧备用别名仅用于解锁恢复，不能覆盖真实主备地址或参与锁定选路。
@@ -471,12 +503,14 @@
         const identity = [root.cid, root.bvid, root.aid, root.p];
         const input = snapshot(entries, identity);
         // 独立接口响应始终按新来源登记。只复用唯一匹配整套轨道及主备字段的回写。
-        if (!request.api && !refresh) {
+        if (!request.api) {
           const copies = recent.filter(
             (r) =>
               r.output === input &&
               new URL(r.base).protocol === new URL(request.base).protocol &&
-              (r.generation === generation || r.received === generation),
+              (r.generation === generation ||
+                r.received === generation ||
+                (refresh && r.order === request.order)),
           );
           const source = copies[0];
           if (
@@ -487,6 +521,23 @@
                 JSON.stringify(r.ids) === JSON.stringify(source.ids),
             )
           ) {
+            if (refresh) {
+              // 授权前可能已提升主地址。用首次读取的主备和类型补锁，避免把
+              // 改写结果当成新来源，或为同一次初始化占用第二份历史记录。
+              entries.forEach((entry, i) => {
+                entry.track = source.tracks[i];
+              });
+              const changed = commitTracks(
+                entries,
+                state.locked,
+                source.observed,
+              );
+              source.output = snapshot(entries, identity);
+              source.changed = source.output !== source.input;
+              source.links.clear();
+              indexLinks(source, entries);
+              return changed;
+            }
             if (
               source.changed ||
               source.generation !== generation ||
@@ -505,6 +556,7 @@
           ids,
           input,
           tracks,
+          observed: videoHosts(tracks),
           links: new Map(),
           received: generation,
         };
@@ -524,13 +576,17 @@
         recent.splice(index < 0 ? recent.length : index, 0, record);
         if (recent.length > 6) recent.pop();
         if (!recent.includes(record)) return false;
-        record.changed = commitTracks(entries, state.locked);
-        indexLinks(record.links, entries);
+        record.changed = commitTracks(entries, state.locked, record.observed);
+        indexLinks(record, entries);
         record.output = record.changed ? snapshot(entries, identity) : input;
+        // 已知同一 cid 的新清晰度可以立即更新。其他未确认的接口仍按预取处理。
+        const sameCid = ids.cid && ids.cid === current?.ids.cid;
         const pending =
-          request.api && (newContent || current?.used) && matches !== true;
+          request.api &&
+          matches !== true &&
+          (newContent || (current?.used && !sameCid));
         if (samePage && newer && matches !== false && !pending) {
-          activate(record, "", Boolean(newContent));
+          activate(record, null, Boolean(newContent));
         } else if (
           !samePage &&
           !current &&
@@ -563,23 +619,25 @@
         const roles = record.links.get(key);
         if (!roles) continue;
         const { main, backups, restore } = roles;
+        const target = lockTarget(state.locked, record.observed);
         // 原主地址也可能排入回退链。看到该轨改写后的主请求前，优先按缓存的
         // 原主地址选路；之后允许播放器回退，包括同一备用上的后续 Range。
-        const fallback =
-          state.locked &&
-          backups.find((b) => b.inChain && b.track.requestedLock === state.locked);
-        const match =
-          fallback || main || backups[0] || (!state.locked && restore);
+        const fallback = backups.find(
+          (b) => b.inChain && b.track.requestedLock === target,
+        );
+        const match = fallback || main || backups[0] || (!target && restore);
         if (!match) continue;
         const useMain = main && !fallback;
         let next = url;
-        if (useMain) next = switchUrl(match.url, state.locked, match.track);
+        if (useMain)
+          next = mainUrl(match.url, target, match.track, record.observed);
         else if (match === restore) next = match.url;
         const routed = absolute(next);
         const send = routed === key ? url : rebuild(next);
         if (!send) return url;
-        if (state.locked && useMain) {
-          if (key !== match.key) match.track.requestedLock = state.locked;
+        if (useMain) {
+          if (key !== match.key && key === routed)
+            match.track.requestedLock = target;
           if (routed !== key) rolesFor(record.links, routed).main ??= match;
         }
         match.track.current = playbackHost(next, match.track.base);
@@ -599,7 +657,7 @@
         ) {
           record.used = true;
           record.prefetch = false;
-          activate(record, match.track.current, record !== current);
+          activate(record, match.track, record !== current);
         }
         return send;
       }
@@ -752,7 +810,7 @@
       setLock(host) {
         state.locked = host;
         for (const record of recent)
-          for (const track of record.tracks) track.requestedLock = "";
+          for (const track of record.tracks) track.requestedLock = undefined;
       },
       refresh() {
         if (initialRequest) inspect(initial, initialRequest, true);
@@ -952,18 +1010,20 @@
     return grouped;
   }
 
-  function videoHosts(tracks) {
+  function classifyHosts(groups) {
     return new Map(
-      [...groupUrls(tracks)].map(([host, urls]) => [host, cdnType(host, urls)]),
+      [...groups].map(([host, urls]) => [host, cdnType(host, urls)]),
     );
   }
 
+  function videoHosts(tracks) {
+    return classifyHosts(groupUrls(tracks));
+  }
+
   function candidates(state, observed = videoHosts(state.tracks)) {
-    const others = new Set(observed.keys());
-    if (validHost(state.locked)) others.add(state.locked);
     return HOSTS.concat(
-      [...others]
-        .filter((host) => validHost(host) && !BUILTIN.has(host))
+      [...observed.keys()]
+        .filter((host) => !BUILTIN.has(host) && lockTarget(host, observed))
         .sort(),
     );
   }
@@ -987,11 +1047,13 @@
 
   async function benchmark(hosts, tracks, options, report) {
     const track = selectSample(tracks);
+    const observed = videoHosts(tracks);
     const active = () =>
       !options.signal.aborted && options.active?.() !== false;
     for (const host of hosts) {
       if (!active()) break;
-      const url = sampleFor(tracks, host, track);
+      if (!lockTarget(host, observed)) continue;
+      const url = sampleFor(tracks, host, track, observed);
       if (!url) {
         let reason = host === AKAMAI ? "无 Akamai 备用地址" : "无普通分片";
         const http = host === AKAMAI ? track?.httpAkamai : track?.httpRegular;
@@ -1068,41 +1130,112 @@
     }
   }
 
+  function trackLabel(identity) {
+    const {
+      kind,
+      index,
+      id,
+      quality,
+      codecs,
+      codecid,
+      width,
+      height,
+      bandwidth,
+    } = identity;
+    const names = {
+      video: "Video",
+      audio: "Audio",
+      dolby: "杜比",
+      flac: "无损",
+      durl: "durl",
+    };
+    const parts = [names[kind] + " #" + (index + 1)];
+    // 只展示预期格式的轨道元数据，避免把任意接口字符串带到统计页。
+    const number = (value) =>
+      (typeof value === "number" || typeof value === "string") &&
+      /^\d{1,12}$/.test(value);
+    if (number(id)) parts.push("ID " + id);
+    else if (number(quality)) parts.push("清晰度 " + quality);
+    if (typeof codecs === "string" && /^[\w., -]{1,80}$/.test(codecs))
+      parts.push(codecs);
+    else if (number(codecid)) parts.push("编码 " + codecid);
+    if (number(width) && number(height)) parts.push(width + "×" + height);
+    if (number(bandwidth)) parts.push(Math.round(bandwidth / 1000) + " kbps");
+    return parts.join(" · ");
+  }
+
+  function unmatchedStats(tracks) {
+    const hosts = new Map();
+    let involved = 0,
+      withoutAlternative = 0;
+    for (const track of tracks) {
+      const unmatched = [...track.types].filter(
+        ([, type]) => type === UNMATCHED,
+      );
+      if (!unmatched.length) continue;
+      involved++;
+      if (!track.preferred) withoutAlternative++;
+      const hostOf = (url) => playbackHost(url, track.base);
+      const primary = new Set(track.primaryUrls.map(hostOf));
+      const backup = new Set(track.backupUrls.map(hostOf));
+      const label = trackLabel(track.identity);
+      for (const [host] of unmatched) {
+        if (!hosts.has(host))
+          hosts.set(host, { primary: 0, backup: 0, details: [] });
+        const row = hosts.get(host);
+        const roles = [];
+        if (primary.has(host)) {
+          row.primary++;
+          roles.push("主地址");
+        }
+        if (backup.has(host)) {
+          row.backup++;
+          roles.push("备用");
+        }
+        if (!track.preferred) roles.push("无替代");
+        row.details.push(label + " · " + roles.join(" / "));
+      }
+    }
+    return { hosts, involved, withoutAlternative };
+  }
+
   function registerMenus(state, player, setup) {
     let cache = readSpeedCache();
     let results = cache?.results ?? {};
     let savedAt = cache?.savedAt ?? null;
     let dialog = null;
+    let statsDialog = null;
     let running = null;
     let message = "";
 
     if (!setup.styled)
       GM_addStyle(`
-      #bili-cdn-list { position:fixed; inset:0; margin:auto; box-sizing:border-box; padding:18px;
+      dialog.bili-cdn-panel { position:fixed; inset:0; margin:auto; box-sizing:border-box; padding:18px;
         width:min(540px, 94vw); max-height:86vh; overflow:auto; border:none; border-radius:14px;
         background:white; color:#172b3e; font:14px/1.5 system-ui,sans-serif; text-align:left;
         box-shadow:0 12px 42px #172b3e44; color-scheme:light }
-      #bili-cdn-list::backdrop { background:#10203055 }
-      #bili-cdn-list header { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
-      #bili-cdn-list strong { flex:1; font-size:17px }
-      #bili-cdn-list button { cursor:pointer; font:inherit; padding:5px 10px; white-space:nowrap;
+      dialog.bili-cdn-panel::backdrop { background:#10203055 }
+      dialog.bili-cdn-panel header { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
+      dialog.bili-cdn-panel strong { flex:1; font-size:17px }
+      dialog.bili-cdn-panel button { cursor:pointer; font:inherit; padding:5px 10px; white-space:nowrap;
         border:none; border-radius:7px; color:#065b77; background:#e7f6fb }
-      #bili-cdn-list button:enabled:hover { background:#005d7e; color:white }
-      #bili-cdn-list button:disabled { opacity:.6; cursor:default }
-      #bili-cdn-list [hidden] { display:none !important }
-      #bili-cdn-list p { margin:8px 0; overflow-wrap:anywhere }
-      #bili-cdn-list .scroll { max-height:52vh; overflow:auto; overscroll-behavior:contain }
-      #bili-cdn-list table { width:100%; border-collapse:collapse; font:inherit; font-variant-numeric:tabular-nums }
-      #bili-cdn-list :is(th,td) { text-align:right; padding:7px 4px; border-bottom:1px solid #edf1f5 }
-      #bili-cdn-list :is(th,td):first-child { text-align:left; overflow-wrap:anywhere; width:56% }
-      #bili-cdn-list th { position:sticky; top:0; background:#f4f8fa; font-size:12px }
-      #bili-cdn-list small, #bili-cdn-list .status { font-size:12px; color:#526678 }
-      #bili-cdn-list small { display:flex; align-items:center; flex-wrap:wrap; gap:2px 8px; margin-top:3px }
+      dialog.bili-cdn-panel button:enabled:hover { background:#005d7e; color:white }
+      dialog.bili-cdn-panel button:disabled { opacity:.6; cursor:default }
+      dialog.bili-cdn-panel [hidden] { display:none !important }
+      dialog.bili-cdn-panel p { margin:8px 0; overflow-wrap:anywhere }
+      dialog.bili-cdn-panel .scroll { max-height:52vh; overflow:auto; overscroll-behavior:contain }
+      dialog.bili-cdn-panel table { width:100%; border-collapse:collapse; font:inherit; font-variant-numeric:tabular-nums }
+      dialog.bili-cdn-panel :is(th,td) { text-align:right; padding:7px 4px; border-bottom:1px solid #edf1f5 }
+      dialog.bili-cdn-panel :is(th,td):first-child { text-align:left; overflow-wrap:anywhere; width:56% }
+      dialog.bili-cdn-panel th { position:sticky; top:0; background:#f4f8fa; font-size:12px }
+      dialog.bili-cdn-panel small, dialog.bili-cdn-panel .status { font-size:12px; color:#526678 }
+      dialog.bili-cdn-panel small { display:flex; align-items:center; flex-wrap:wrap; gap:2px 8px; margin-top:3px }
       #bili-cdn-list :is(.cdn-source,.cdn-type) { padding:1px 6px; border-radius:5px; white-space:nowrap;
         font-weight:500; background:#edf2f7; color:#435b71 }
       #bili-cdn-list .cdn-source.cdn-video { background:#dbf6ee; color:#086451 }
-      #bili-cdn-list .cdn-source.cdn-saved { background:#fff1d9; color:#85510b }
-      #bili-cdn-list .cdn-type.cdn-pcdn { background:#ffe3df; color:#a32216; font-weight:600 }
+      #bili-cdn-stats { width:min(660px, 94vw) }
+      #bili-cdn-stats td { vertical-align:top }
+      #bili-cdn-stats small { display:block }
       #bili-cdn-list tr.selected { background:#e6f8ff }
       #bili-cdn-list .failed { color:#aa4319 }
     `);
@@ -1110,11 +1243,12 @@
     setup.styled = true;
 
     function lock(host) {
+      if (host && !lockTarget(host, state.observed)) return;
       player.setLock(host);
       GM_setValue("lockedHost", host);
       message = host
         ? "已锁定，切换清晰度或刷新可重新取流。"
-        : "已恢复默认，刷新可重新获取原始地址。";
+        : "已恢复默认，刷新可重新获取播放地址。";
       render();
     }
 
@@ -1126,11 +1260,8 @@
         badge.className += " cdn-video";
         badge.textContent = builtIn ? "内置 · 当前视频" : "当前视频";
         badge.title = "来自当前视频的原始播放地址（含备用地址）";
-      } else if (builtIn) {
-        badge.textContent = "内置";
       } else {
-        badge.className += " cdn-saved";
-        badge.textContent = "历史锁定";
+        badge.textContent = "内置";
       }
       return badge;
     }
@@ -1147,8 +1278,7 @@
       provider.textContent = BUILTIN.get(host) || "其他";
       const type = document.createElement("span");
       type.textContent = observedType ?? cdnType(host);
-      type.className =
-        type.textContent.endsWith("PCDN") ? "cdn-type cdn-pcdn" : "cdn-type";
+      type.className = "cdn-type";
       const note = document.createElement("span");
       const info = [];
       if (host === view.current) info.push("最近请求");
@@ -1187,49 +1317,49 @@
       row.insertCell().append(button);
     }
 
-    function availability(tracks) {
+    function availability(tracks, target, observed) {
       const primary = tracks.filter((t) => t.primary);
-      if (!state.locked) return "";
+      if (!target) return "";
       if (!primary.length) return "等待主流，尚未确认可改写。";
       const ready = primary.filter(
         (t) =>
-          playbackHost(switchUrl(t.primary, state.locked, t), t.base) ===
-          state.locked,
+          playbackHost(mainUrl(t.primary, target, t, observed), t.base) ===
+          target,
       );
       if (ready.length === primary.length)
         return "主流可指向所选节点，是否回退由播放器决定。";
       const reason =
-        state.locked === AKAMAI
-          ? "无可用的同轨 Akamai 备用"
-          : "无可用的同轨普通模板";
-      return (ready.length ? "部分主流" : "主流") + reason + "，保留原地址。";
+        target === AKAMAI ? "无可用的同轨 Akamai 备用" : "无可用的同轨普通模板";
+      return (
+        (ready.length ? "部分主流" : "主流") + reason + "，按默认规则选路。"
+      );
     }
 
     function render() {
       if (!dialog) return;
       const view = running ?? state;
-      const observed = running?.observed ?? videoHosts(view.tracks);
+      const observed = view.observed;
+      const target = lockTarget(state.locked, observed);
       const first = view.tracks[0];
       const source = playbackHost(first?.primary, first?.base);
       const current = view.current
-        ? `最近请求 ${view.current}`
+        ? `最近请求 ${view.current}（${view.currentType}）`
         : source
-          ? `原始节点 ${source}（${observed.get(source)}）`
+          ? `原始节点 ${source}（${first.types.get(source)}）`
           : "等待播放地址";
       dialog.querySelector(".summary").textContent =
-        current +
-        " · " +
-        (state.locked ? "已选锁定 " + state.locked : "跟随播放器");
+        current + " · " + (target ? "已选锁定 " + target : "跟随播放器");
       const ordered = candidates(state, observed);
-      const count = Object.keys(results).length;
+      const count = ordered.filter((host) => results[host]).length;
       const hosts = running
         ? running.hosts
         : count
           ? rank(ordered, results)
           : ordered;
-      const time = savedAt
-        ? "上次测速 " + new Date(savedAt).toLocaleString() + "（共享缓存） · "
-        : "";
+      const time =
+        savedAt && count
+          ? "上次测速 " + new Date(savedAt).toLocaleString() + "（共享缓存） · "
+          : "";
       const sample = selectSample(view.tracks);
       const unavailable = view.tracks.some(hasHttp)
         ? HTTP_SKIP
@@ -1240,7 +1370,7 @@
           ? message || "可从脚本菜单开始测速。"
           : unavailable;
       dialog.querySelector(".status").textContent =
-        time + availability(view.tracks) + progress;
+        time + availability(view.tracks, target, observed) + progress;
       dialog.querySelector(".cancel").hidden = !running;
       dialog.querySelector(".reset").disabled = !running && !cache && !count;
       const body = dialog.querySelector("tbody");
@@ -1275,10 +1405,36 @@
       render();
     }
 
+    function renderStats() {
+      if (!statsDialog) return;
+      const { hosts, involved, withoutAlternative } = unmatchedStats(
+        state.tracks,
+      );
+      statsDialog.querySelector(".summary").textContent = hosts.size
+        ? `MCDN/PCDN Host ${hosts.size} · 涉及轨道 ${involved} · 无替代轨道 ${withoutAlternative}`
+        : "当前视频未获取到 MCDN/PCDN";
+      const body = statsDialog.querySelector("tbody");
+      body.replaceChildren();
+      for (const [host, { primary, backup, details }] of hosts) {
+        const row = body.insertRow();
+        const name = row.insertCell();
+        name.textContent = host;
+        for (const text of details) {
+          const detail = document.createElement("small");
+          detail.textContent = text;
+          name.append(detail);
+        }
+        for (const count of [details.length, primary, backup])
+          row.insertCell().textContent = String(count);
+      }
+    }
+
     function cleanup(node) {
-      if (dialog !== node) return;
-      dialog = null;
-      cancel();
+      if (node === statsDialog) statsDialog = null;
+      else if (node === dialog) {
+        dialog = null;
+        cancel();
+      } else return;
       if (node.parentNode || node.parent) node.remove();
     }
 
@@ -1290,9 +1446,22 @@
       ) {
         throw new Error("无法创建对话框");
       }
-      node.id = "bili-cdn-list";
-      node.setAttribute("aria-label", "视频 CDN 列表");
-      node.innerHTML = `
+      node.className = "bili-cdn-panel";
+      const stats = node === statsDialog;
+      node.id = stats ? "bili-cdn-stats" : "bili-cdn-list";
+      node.setAttribute(
+        "aria-label",
+        stats ? "MCDN/PCDN 统计" : "视频 CDN 列表",
+      );
+      node.innerHTML = stats
+        ? `
+        <header><strong>MCDN/PCDN 统计</strong><button class="close">关闭</button></header>
+        <p class="summary" role="status"></p>
+        <div class="scroll"><table>
+          <thead><tr><th>Host / 原始轨道</th><th>轨道数</th><th>主地址次数</th><th>备用次数</th></tr></thead>
+          <tbody></tbody>
+        </table></div>`
+        : `
         <header><strong>视频 CDN</strong><button class="reset">重置测速数据</button>
           <button class="cancel">取消测速</button><button class="close">关闭</button></header>
         <p class="summary"></p><p class="status" role="status"></p>
@@ -1302,12 +1471,14 @@
         </table></div>`;
       const close = node.querySelector(".close");
       close.setAttribute("autofocus", "");
-      node.querySelector(".reset").onclick = resetResults;
-      node.querySelector(".cancel").onclick = () => cancel();
+      if (!stats) {
+        node.querySelector(".reset").onclick = resetResults;
+        node.querySelector(".cancel").onclick = () => cancel();
+      }
       // 显式接管 Esc，确认关闭时同步中止。原生 close 事件可能晚于下一次打开。
       close.onclick = () => {
-        if (dialog !== node) return;
-        cancel();
+        if (node !== (stats ? statsDialog : dialog)) return;
+        if (!stats) cancel();
         node.close();
         cleanup(node);
       };
@@ -1318,37 +1489,46 @@
       };
       node.onclose = () => cleanup(node);
       document.body.append(node);
-      render();
+      if (stats) renderStats();
+      else render();
       node.showModal();
       if (!node.open) throw new Error("对话框未打开");
       close.focus?.();
     }
 
-    function openList() {
-      if (dialog?.open) return true;
-      if (dialog) cleanup(dialog);
+    function openPanel(stats) {
+      player.navigate();
+      const previous = stats ? statsDialog : dialog;
+      if (previous?.open) return true;
+      if (previous) cleanup(previous);
+      let node;
       try {
-        dialog = document.createElement("dialog");
-        show(dialog);
+        node = document.createElement("dialog");
+        if (stats) statsDialog = node;
+        else dialog = node;
+        show(node);
         return true;
       } catch {
-        if (dialog) cleanup(dialog);
+        if (node) cleanup(node);
         warn(
-          "无法打开 CDN 列表，请等待页面加载完成，或使用支持原生对话框的浏览器。",
+          "无法打开" +
+            (stats ? "统计页" : " CDN 列表") +
+            "，请等待页面加载完成，或使用支持原生对话框的浏览器。",
         );
         return false;
       }
     }
 
+    const openList = () => openPanel(false);
+
     async function startTest() {
       if (!openList() || running) return;
-      player.navigate();
       if (!selectSample(state.tracks)) {
         message = "";
         return render();
       }
       const controller = new AbortController();
-      const observed = videoHosts(state.tracks);
+      const observed = state.observed;
       const hosts = candidates(state, observed);
       const batch = {
         controller,
@@ -1356,6 +1536,7 @@
         observed,
         tracks: state.tracks,
         current: state.current,
+        currentType: state.currentType,
         revision: state.revision,
         dialog,
       };
@@ -1417,6 +1598,7 @@
       if (lastTracks !== state.tracks) {
         lastTracks = state.tracks;
         message = "";
+        renderStats();
       }
       render();
     }
@@ -1425,6 +1607,7 @@
       ["打开 CDN 列表与结果", openList],
       ["开始 CDN 测速", startTest],
       ["恢复默认 CDN", () => lock("")],
+      ["查看 MCDN/PCDN 统计", () => openPanel(true)],
     ];
     return {
       update,
@@ -1462,7 +1645,13 @@
   const page = unsafeWindow;
   const installed = Symbol.for("bilibili-cdn-switcher.installed");
   const setup = page[installed] ?? {
-    state: { locked: "", current: "", tracks: [] },
+    state: {
+      locked: "",
+      current: "",
+      currentType: "",
+      tracks: [],
+      observed: new Map(),
+    },
     count: 0,
   };
   if (setup === true || setup.busy) return;
