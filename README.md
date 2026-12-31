@@ -1,16 +1,25 @@
 # BiliPin
 
-**简体中文** · [English](./README.en.md)
-
 BiliPin 是一个哔哩哔哩用户脚本，可以比较不同 CDN 的下载速度，手动选择视频和音频使用的节点。锁定后换视频或重启浏览器后仍会保留，也可以随时恢复播放器默认选路。
 
 本脚本汇总了**26 个内置节点**和当前视频主、备用地址中的节点。
 
-## 快速上手
+## 安装
 
-1. 在浏览器中安装并启用 ScriptCat（脚本猫）（推荐），新建页面脚本。复制 [BiliPin.js](./BiliPin.js) 的**全部内容**（含开头的元数据），替换编辑器中的默认内容并保存。无需构建。
-2. 打开或刷新 B 站视频页，开始播放。
-3. 点击浏览器工具栏里的脚本猫图标，找到 **哔哩哔哩视频 CDN 切换与测速**。所有操作都从脚本菜单进入。
+请先在浏览器中安装并启用用户脚本管理器，推荐使用 [ScriptCat（脚本猫）](https://docs.scriptcat.org/docs/use/use)。然后从下表中任选一个来源安装 BiliPin。
+
+| Greasy Fork | ScriptCat 脚本猫 | GitHub Raw（`main` 分支） |
+| :---: | :---: | :---: |
+| [前往安装](https://greasyfork.org/zh-CN/scripts/613963-bilipin) | [前往安装](https://scriptcat.org/zh-CN/script-show-page/9950) | [直接安装](https://raw.githubusercontent.com/sakanArc/BiliPin/refs/heads/main/BiliPin.js) |
+
+**注意事项**
+
+- 从 Greasy Fork 或脚本猫安装时，先点击脚本页面上的安装按钮，再在脚本管理器中确认安装。
+- 如果 GitHub Raw 只显示源码，没有弹出安装窗口，请改用上表中的 Greasy Fork 或脚本猫。
+
+## 使用
+
+打开或刷新 B 站视频页，开始播放。点击浏览器工具栏里的脚本管理器图标，找到 **BiliPin**，即可使用以下菜单命令。
 
 | 菜单命令                | 用法                                                                                 |
 | ----------------------- | ------------------------------------------------------------------------------------ |
