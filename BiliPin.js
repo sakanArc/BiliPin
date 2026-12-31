@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         哔哩哔哩视频 CDN 切换与测速
+// @name         BiliPin
 // @namespace    BiliPin
-// @version      1.2.0
+// @version      1.2.1
 // @description  手动测速、选择并锁定哔哩哔哩视频和音频的 CDN 。
 // @license      MIT
 // @match        https://www.bilibili.com/video/*
