@@ -26,7 +26,7 @@ const values = (key) =>
     .sort();
 
 test("元数据只匹配七条 HTTPS 播放路径，允许匹配的 iframe 早期注入", () => {
-  assert.deepEqual(values("version"), ["1.5.0"]);
+  assert.deepEqual(values("version"), ["1.5.5"]);
   assert.deepEqual(values("run-at"), ["document-start"]);
   assert.deepEqual(values("early-start"), [""]);
   assert.deepEqual(
@@ -124,7 +124,7 @@ function createPage(href = "https://www.bilibili.com/video/sample") {
 
 function installed() {
   const page = createPage();
-  const state = { locked: target, tracks: [], current: "" };
+  const state = { locked: target, tracks: [] };
   installPlayer(page, state, () => {});
   return { page, state };
 }
@@ -216,7 +216,7 @@ test("仅备用地址变化时仍返回已改写的 playurl 文本", async () =>
 
 test("界面更新抛错不阻断底层媒体 Fetch 与 XHR", async () => {
   const page = createPage();
-  const state = { locked: target, tracks: [], current: "" };
+  const state = { locked: target, tracks: [] };
   installPlayer(page, state, () => {
     throw new Error("模拟列表更新失败");
   });
@@ -361,7 +361,7 @@ test("普通 Fetch 和未登记的媒体请求不读取额外选项、不包裹�
     assert.equal(xhr.call[1], input);
   }
   assert.equal(reads, 0);
-  assert.equal(state.current, "");
+  assert.deepEqual(state.requests, { video: null, audio: null });
 });
 
 test("锁定后的分段请求保留 Range 等参数，仅处理已识别的媒体 GET 请求", async () => {
@@ -374,7 +374,7 @@ test("锁定后的分段请求保留 Range 等参数，仅处理已识别的媒�
   assert.equal(page.calls[0].input.url, media.replace(original, another));
   assert.equal(page.calls[0].input.headers.get("Range"), "bytes=50-99");
   assert.equal(page.calls[0].init.cache, "no-store");
-  assert.equal(state.current, another);
+  assert.equal(state.requests.video.host, another);
   await page.fetch(media + "&other=1");
   await page.fetch(media, { method: "POST" });
   assert.equal(page.calls[1].input, media + "&other=1");
@@ -477,9 +477,28 @@ class Element {
 }
 
 const LIST = "打开 CDN 列表与结果";
-const START = "开始 CDN 测速";
 const RESET = "恢复默认 CDN";
 const STATS = "查看 MCDN 统计";
+
+const aliHost = (host) => host + "（商业CDN · 阿里云）";
+
+function assertSummary(
+  find,
+  {
+    lock = "未锁定（跟随播放器）",
+    video = "等待请求",
+    audio = "等待请求",
+  } = {},
+) {
+  assert.equal(
+    find(".summary").textContent,
+    [
+      "当前锁定：" + lock,
+      "当前视频请求：" + video,
+      "当前音频请求：" + audio,
+    ].join("\n"),
+  );
+}
 
 function listRows(find) {
   return find("tbody").children.map((row) => {
@@ -593,7 +612,7 @@ test("子框架只读取已保存的锁定，改写初始数据、Fetch 和 XHR�
   assert.deepEqual(child.events, {});
   assert.deepEqual(Object.keys(top.events), ["urlchange"]);
   assert.equal(top.styles.length, 1);
-  assert.equal(top.menus.size, 4);
+  assert.equal(top.menus.size, 3);
 });
 
 test("跨域播放器 iframe 无需读取顶层页面，恢复默认后重新加载会保留原始地址", async () => {
@@ -719,7 +738,7 @@ test("首屏同步采集播放数据，授权后只读锁定，等 DOM 就绪再
   document.body = body;
   onReady();
   await done;
-  assert.equal(menus.size, 4);
+  assert.equal(menus.size, 3);
   assert.equal(page[marker], true);
   assert.equal(
     Object.getOwnPropertyDescriptor(page, marker).configurable,
@@ -745,9 +764,9 @@ test("样式注入失败时不测速、不留弹层，下一次打开仍可重�
     },
   );
   await done;
-  assert.equal(menus.size, 4);
+  assert.equal(menus.size, 3);
   page.__playinfo__ = payload();
-  await menu(START);
+  menu(LIST);
   assert.equal(alerts.length, 1);
   assert.equal(body.children.length, 0);
   assert.equal(page.calls.length, 0);
@@ -758,10 +777,10 @@ test("样式注入失败时不测速、不留弹层，下一次打开仍可重�
   assert.deepEqual(reads, ["lockedHost", "speedCache"]);
 });
 
-test("只注册四个菜单，打开列表不测速，重复打开不叠加，关闭即移除", async () => {
+test("只注册三个菜单，打开列表不测速，重复打开不叠加，关闭即移除", async () => {
   const { done, page, menu, menus, body, find } = startScript(new Map());
   await done;
-  assert.deepEqual(new Set(menus.keys()), new Set([LIST, START, RESET, STATS]));
+  assert.deepEqual([...menus.keys()], [LIST, RESET, STATS]);
   page.__playinfo__ = payload();
   assert.equal(body.children.length, 0);
   menu(LIST);
@@ -769,7 +788,7 @@ test("只注册四个菜单，打开列表不测速，重复打开不叠加，�
   assert.equal(first.open, true);
   menu(LIST);
   assert.equal(body.children.length, 1);
-  assert.equal(find(".cancel").hidden, true);
+  assert.equal(find(".speed").textContent, "开始测速");
   assert.equal(find(".reset").disabled, true);
   assert.equal(page.calls.length, 0);
   find(".close").onclick();
@@ -778,6 +797,214 @@ test("只注册四个菜单，打开列表不测速，重复打开不叠加，�
   assert.notEqual(body.children[0], first);
   body.children[0].close();
   assert.equal(body.children.length, 0);
+});
+
+test("BiliPin 列表标题、可访问名称、按钮顺序和窄屏换行，统计保留独立宽度", async () => {
+  const { done, menu, body, find, styles } = startScript(new Map());
+  await done;
+  menu(LIST);
+  const list = body.children[0];
+  assert.equal(list["aria-label"], "BiliPin 列表");
+  const header = list.innerHTML.match(/<header>([\s\S]+?)<\/header>/)[1];
+  assert.match(header, /<strong>BiliPin<\/strong>/);
+  assert.deepEqual(
+    [...header.matchAll(/<button class="(\w+)">([^<]*)<\/button>/g)].map(
+      ([, name, label]) => [name, label],
+    ),
+    [
+      ["restore", RESET],
+      ["reset", "重置测速数据"],
+      ["speed", "开始测速"],
+      ["close", "关闭"],
+    ],
+  );
+  assert.match(
+    header,
+    /<span class="actions">\s*<button class="speed">[^<]+<\/button>\s*<button class="close">/,
+  );
+  assert.equal(Element.focused, find(".close"));
+  assert.equal(find(".close").autofocus, "");
+  assert.equal(find(".speed").disabled, true);
+  assert.equal(find(".restore").disabled, true);
+  assert.match(
+    styles[0],
+    /dialog\.bili-cdn-panel\s*\{[^}]*width:min\(640px,\s*94vw\)/,
+  );
+  assert.match(
+    styles[0],
+    /#bili-cdn-stats\s*\{[^}]*width:min\(660px,\s*94vw\)/,
+  );
+  assert.match(styles[0], /header\s*\{[^}]*flex-wrap:wrap/);
+  assert.match(styles[0], /\.actions\s*\{[^}]*flex-wrap:wrap/);
+  assert.match(
+    styles[0],
+    /\.actions button\s*\{[^}]*max-width:100%[^}]*white-space:normal/,
+  );
+});
+
+test("列表延迟、下载和操作的表头与单元格居中，节点及统计表沿用原对齐", async () => {
+  const { done, menu, body, find, styles } = startScript(
+    new Map([["speedCache", savedSpeed()]]),
+  );
+  await done;
+  menu(LIST);
+  const list = body.children[0];
+  assert.equal(list.id, "bili-cdn-list");
+  assert.match(
+    list.innerHTML,
+    /<th>节点 \/ 状态<\/th><th>延迟<br>ms<\/th><th>下载<br>MB\/s<\/th><th>操作<\/th>/,
+  );
+  const [name, latency, speed, action] = find("tbody").children[0].children;
+  assert.equal(name.textContent, target);
+  assert.equal(latency.textContent, 25);
+  assert.equal(speed.textContent, "10.00");
+  assert.equal(action.children[0].textContent, "锁定");
+  menu(STATS);
+  assert.equal(body.children[1].id, "bili-cdn-stats");
+  const css = styles[0];
+  assert.match(css, /#bili-cdn-list \.summary\s*\{[^}]*white-space:pre-line/);
+  assert.match(
+    css,
+    /dialog\.bili-cdn-panel :is\(th,td\)\s*\{[^}]*text-align:right/,
+  );
+  assert.match(
+    css,
+    /dialog\.bili-cdn-panel :is\(th,td\):first-child\s*\{[^}]*text-align:left/,
+  );
+  assert.match(
+    css,
+    /#bili-cdn-list :is\(th,td\):not\(:first-child\)\s*\{[^}]*text-align:center/,
+  );
+  assert.match(
+    css,
+    /#bili-cdn-list :is\(th,td\):first-child\s*\{[^}]*width:64%/,
+  );
+  assert.match(
+    css,
+    /#bili-cdn-list :is\(th,td\):nth-child\(4\)\s*\{[^}]*width:14%/,
+  );
+  assert.doesNotMatch(css, /#bili-cdn-stats[^{]*\{[^}]*text-align/);
+});
+
+test("列表和菜单恢复默认反馈一致，清除锁定后更新按钮、摘要和后续请求，保留列表与缓存", async () => {
+  const cache = savedSpeed();
+  const storage = new Map([["speedCache", cache]]);
+  const { done, page, menu, find, body } = startScript(storage);
+  await done;
+  page.__playinfo__ = payload();
+  menu(LIST);
+  const list = body.children[0];
+  const restore = find(".restore");
+  assert.equal(restore.disabled, true);
+  const feedback = [];
+  for (const action of ["按钮", "菜单"]) {
+    rowOf(find, target).button.onclick();
+    assert.equal(restore.disabled, false);
+    assert.equal(rowOf(find, target).button.disabled, true);
+    assertSummary(find, {
+      lock: aliHost(target),
+      video: action === "按钮" ? undefined : aliHost(original),
+    });
+    await page.fetch(media);
+    assert.equal(page.calls.at(-1).input, routed);
+    if (action === "按钮") {
+      restore.focus();
+      restore.onclick();
+      assert.equal(Element.focused, find(".close"));
+    } else menu(RESET);
+    assert.equal(storage.get("lockedHost"), "");
+    assert.equal(storage.get("speedCache"), cache);
+    assert.equal(body.children[0], list);
+    assert.ok(list.open);
+    assert.equal(restore.disabled, true);
+    assert.equal(rowOf(find, target).button.disabled, false);
+    assertSummary(find, { video: aliHost(target) });
+    assert.match(find(".status").textContent, /上次测速/);
+    assert.doesNotMatch(
+      find(".status").textContent,
+      /已恢复默认|按默认规则选路/,
+    );
+    feedback.push(find(".status").textContent);
+    await page.fetch(routed);
+    assert.equal(page.calls.at(-1).input, media);
+  }
+  assert.equal(feedback[0], feedback[1]);
+});
+
+test("无样本时仍能清除未生效的旧锁定，只保留样本提示", async () => {
+  const storage = new Map([["lockedHost", "old.bilivideo.cn"]]);
+  const { done, menu, find, page } = startScript(storage);
+  await done;
+  menu(LIST);
+  assert.equal(find(".restore").disabled, false);
+  assert.equal(find(".speed").disabled, true);
+  find(".restore").onclick();
+  assert.equal(storage.get("lockedHost"), "");
+  assert.equal(find(".restore").disabled, true);
+  assert.doesNotMatch(find(".status").textContent, /已恢复默认/);
+  assert.match(find(".status").textContent, /暂无 \.m4s 样本/);
+  assert.equal(page.calls.length, 0);
+});
+
+test("同一按钮开始、取消和立即重测，恢复默认不中断测速，只有新一轮完成后提交", async () => {
+  const storage = new Map([["lockedHost", target]]);
+  const { done, page, menu, find, body } = startScript(storage);
+  await done;
+  page.__playinfo__ = payload();
+  menu(LIST);
+  const list = body.children[0];
+  const speed = find(".speed");
+  const status = find(".status");
+  assert.equal(speed.disabled, false);
+  assert.equal(speed.textContent, "开始测速");
+  assert.doesNotMatch(
+    status.textContent,
+    /主流可指向所选节点|是否回退由播放器决定|脚本菜单|[\r\n]/,
+  );
+  assert.doesNotMatch(status.textContent, /开始测速/);
+  const first = speed.onclick();
+  assert.equal(speed.textContent, "取消测速");
+  assert.equal(speed.disabled, false);
+  find(".restore").onclick();
+  assert.doesNotMatch(status.textContent, /已恢复默认/);
+  assert.match(status.textContent, /已测 0 \/ 26/);
+  assert.equal(page.calls[0].init.signal.aborted, false);
+  speed.onclick();
+  assert.equal(page.calls[0].init.signal.aborted, true);
+  assert.equal(speed.textContent, "开始测速");
+  assert.equal(speed.disabled, false);
+  assert.match(status.textContent, /已取消/);
+  assert.equal(body.children[0], list);
+  assert.ok(list.open);
+  assert.equal(storage.has("speedCache"), false);
+  const second = speed.onclick();
+  await first;
+  assert.equal(speed.textContent, "取消测速");
+  assert.equal(storage.has("speedCache"), false);
+  await second;
+  assert.equal(page.calls.length, 1 + 25);
+  assert.equal(storage.get("speedCache").version, 3);
+  assert.equal(speed.textContent, "开始测速");
+  assert.equal(speed.disabled, false);
+  assert.match(status.textContent, /已按下载速度排序/);
+  assert.ok(list.open);
+});
+
+test("点击开始时重新确认导航和样本，urlchange 迟到也不测速旧集", async () => {
+  const { done, page, menu, find } = startScript(new Map());
+  await done;
+  page.__playinfo__ = episode(media, 1);
+  menu(LIST);
+  const speed = find(".speed");
+  assert.equal(speed.disabled, false);
+  page.location.href += "?p=2";
+  await speed.onclick();
+  assert.equal(page.calls.length, 0);
+  assert.equal(speed.disabled, true);
+  assert.equal(speed.textContent, "开始测速");
+  assert.match(find(".status").textContent, /暂无 \.m4s 样本/);
+  page.__playinfo__ = episode(nextMedia, 2);
+  assert.equal(speed.disabled, false);
 });
 
 test("弹层按厂商显示来源，主备和音视频重复出现时只保留一行、一个来源徽标", async () => {
@@ -843,7 +1070,7 @@ test("列表按视频汇总合格 Host，旧锁定无依据时失效，按轨道
   menu(LIST);
   const row = (host) => listRows(find).find((item) => item.host === host);
   assert.equal(row(historical), undefined);
-  assert.ok(!find(".summary").textContent.includes(historical));
+  assertSummary(find, { lock: historical + "（未知） · 本视频不可用" });
   for (const host of HOSTS) {
     assert.equal(row(host).type, "商业CDN");
     assert.equal(row(host).typeClass, "cdn-type");
@@ -874,17 +1101,22 @@ test("列表按视频汇总合格 Host，旧锁定无依据时失效，按轨道
   assert.equal(row(edge).button.disabled, false);
   row(edge).button.onclick();
   assert.equal(storage.get("lockedHost"), edge);
-  assert.match(find(".status").textContent, /部分主流中所选节点为 MCDN 或未知/);
+  assert.doesNotMatch(find(".status").textContent, /部分主流|按默认规则选路/);
   await page.fetch(media);
   assert.equal(page.calls.at(-1).input, media);
   await page.fetch(audio);
   assert.equal(page.calls.at(-1).input, audio.replace(original, edge));
-  assert.ok(find(".summary").textContent.includes("（ESTG · 腾讯云）"));
+  const selected = edge + "（ESTG · 腾讯云）";
+  assertSummary(find, {
+    lock: selected,
+    video: aliHost(original),
+    audio: selected,
+  });
   page.__playinfo__ = payload();
   assert.equal(videoOf(page.__playinfo__), media);
   assert.equal(row(odd), undefined);
   assert.equal(row(edge), undefined);
-  assert.ok(!find(".summary").textContent.includes(edge));
+  assertSummary(find, { lock: edge + "（未知） · 本视频不可用" });
   assert.equal(row(cf), undefined);
 });
 
@@ -910,14 +1142,13 @@ test("未锁定时补全缺失的回退字段并保留未命中备用，摘要�
     listRows(find).find((row) => row.host === original).type,
     "商业CDN",
   );
-  assert.ok(
-    find(".summary").textContent.startsWith(
-      "原始节点 " + original + "（商业CDN · 阿里云）",
-    ),
-  );
+  assertSummary(find);
+  await page.fetch(videoOf(cleaned));
+  await page.fetch(cleaned.data.dash.audio[0].base_url);
+  assertSummary(find, { video: aliHost(original), audio: aliHost(original) });
 });
 
-test("先未锁定再从菜单锁定，精确路由特殊主流并在恢复默认后回到同轨替代", async () => {
+test("先未锁定再从列表锁定，精确路由特殊主流并在恢复默认后回到同轨替代", async () => {
   for (const [host, path, lock] of [
     ["edge.mcdn.bilivideo.cn:4483", "/v1/resource?part=3", target],
     ["192.0.2.8:8080", "/v1/resource/part.m4s?part=3", original],
@@ -935,10 +1166,7 @@ test("先未锁定再从菜单锁定，精确路由特殊主流并在恢复默�
     menu(LIST);
     assert.equal(data.dash.video[0].baseUrl, media);
     assert.deepEqual([...data.dash.video[0].backupUrl], [backup, source]);
-    assert.equal(
-      find(".summary").textContent,
-      "原始节点 " + host + "（未知） · 跟随播放器",
-    );
+    assertSummary(find);
     const row = (name) => listRows(find).find((item) => item.host === name);
     assert.equal(row(host), undefined);
     const request = new Request(source, {
@@ -947,6 +1175,7 @@ test("先未锁定再从菜单锁定，精确路由特殊主流并在恢复默�
     await page.fetch(request);
     assert.equal(page.calls.at(-1).input.url, media);
     assert.equal(page.calls.at(-1).input.headers.get("Range"), "bytes=500-999");
+    assertSummary(find, { video: aliHost(original) });
     row(lock).button.onclick();
     const promoted = lock === AKAMAI ? backup : media.replace(original, lock);
     await page.fetch(request);
@@ -967,7 +1196,7 @@ test("先未锁定再从菜单锁定，精确路由特殊主流并在恢复默�
   }
 });
 
-test("已保存锁定时提升未命中主流，摘要保留原主机，恢复默认使用同轨替代", async () => {
+test("已保存锁定时提升未命中主流，摘要等待实际请求，恢复默认使用同轨替代", async () => {
   const { done, page, menu, find } = startScript(
     new Map([["lockedHost", target]]),
   );
@@ -982,9 +1211,7 @@ test("已保存锁定时提升未命中主流，摘要保留原主机，恢复�
   assert.deepEqual([...data.data.dash.video[0].backup_url], [media, source]);
   page.__playinfo__ = data;
   menu(LIST);
-  assert.ok(
-    find(".summary").textContent.startsWith("原始节点 " + host + "（未知）"),
-  );
+  assertSummary(find, { lock: aliHost(target) });
   assert.equal(
     listRows(find).find((row) => row.host === target).source,
     "内置",
@@ -1001,7 +1228,8 @@ test("只有特殊 MCDN 路径时不发测速请求，不把备用主机误报�
   await done;
   const source = "https://edge.mcdn.bilivideo.cn/v1/resource/part.m4s?os=mcdn";
   page.__playinfo__ = { durl: [{ url: source }] };
-  await menu(START);
+  menu(LIST);
+  assert.equal(find(".speed").disabled, true);
   assert.equal(page.__playinfo__.durl[0].url, source);
   assert.equal(page.calls.length, 0);
   assert.match(find(".status").textContent, /暂无 \.m4s 样本/);
@@ -1011,7 +1239,7 @@ test("只有特殊 MCDN 路径时不发测速请求，不把备用主机误报�
   assert.doesNotMatch(find(".summary").textContent, /原始节点/);
 });
 
-test("锁定改写和最近请求不会冒充视频来源，换集后清除旧标记并更新锁定来源", async () => {
+test("锁定改写和实际请求不会冒充视频来源，换集后清空请求并更新锁定来源", async () => {
   const locked = "cn-saved.bilivideo.com";
   const { done, page, find, menu, events } = startScript(
     new Map([["lockedHost", locked]]),
@@ -1023,12 +1251,12 @@ test("锁定改写和最近请求不会冒充视频来源，换集后清除旧�
   const row = (host) => listRows(find).find((item) => item.host === host);
   assert.equal(row(original).source, "内置 · 当前视频");
   assert.equal(row(locked), undefined);
-  assert.ok(find(".summary").textContent.includes("最近请求 " + original));
-  assert.doesNotMatch(find(".summary").textContent, /已选锁定/);
+  const unavailable = locked + "（未知） · 本视频不可用";
+  assertSummary(find, { lock: unavailable, video: aliHost(original) });
   page.location.href += "?p=2";
   events.urlchange();
   assert.equal(row(original).source, "内置");
-  assert.doesNotMatch(find(".summary").textContent, /最近请求/);
+  assertSummary(find, { lock: unavailable });
   page.__playinfo__ = {
     dash: {
       video: [{ baseUrl: media.replace(original, locked) + "&os=bcache" }],
@@ -1036,7 +1264,7 @@ test("锁定改写和最近请求不会冒充视频来源，换集后清除旧�
   };
   assert.equal(row(locked).source, "当前视频");
   assert.equal(row(locked).vendor, "");
-  assert.ok(find(".summary").textContent.includes("已选锁定 " + locked));
+  assertSummary(find, { lock: locked + "（BCache）" });
   assert.equal(listRows(find).length, HOSTS.length + 1);
   menu(RESET);
   assert.equal(row(locked).button.disabled, false);
@@ -1060,11 +1288,12 @@ test("早期注入、SPA 换集、缺少样本时的提示与菜单恢复默认"
   assert.match(find(".summary").textContent, /锁定/);
   page.location.href += "?p=2";
   events.urlchange();
-  await menu(START);
+  assert.equal(find(".speed").disabled, true);
   assert.match(find(".status").textContent, /暂无 .m4s 样本/);
   assert.equal(page.calls.length, 0);
   const next = await (await page.fetch(api)).json();
   assert.equal(videoOf(next), routed);
+  assert.equal(find(".speed").disabled, false);
   assert.doesNotMatch(find(".status").textContent, /暂无 .m4s 样本/);
   find(".close").onclick();
   menu(RESET);
@@ -1073,7 +1302,7 @@ test("早期注入、SPA 换集、缺少样本时的提示与菜单恢复默认"
   assert.equal(videoOf(page.__playinfo__), media);
 });
 
-test("通过菜单测速与锁定，单轮走各自节点，刷新能查看缓存并恢复默认", async () => {
+test("通过列表测速与锁定，单轮走各自节点，刷新能查看缓存并恢复默认", async () => {
   const storage = new Map();
   const { page, done, find, menu, body } = startScript(storage);
   await done;
@@ -1084,7 +1313,8 @@ test("通过菜单测速与锁定，单轮走各自节点，刷新能查看缓�
   assert.equal(storage.get("lockedHost"), target);
   find(".close").onclick();
   assert.equal(page.calls.length, 0);
-  await menu(START);
+  menu(LIST);
+  await find(".speed").onclick();
   assert.equal(body.children.length, 1);
   const measured = page.calls.map(({ input }) => new URL(input).host);
   assert.deepEqual(
@@ -1133,7 +1363,8 @@ test("测速中顺序固定，完成和读缓存时跨组按速度排名，来�
   };
   page.downloadTimes.set(extra, 200);
   page.downloadTimes.set(overseas, 300);
-  const complete = menu(START);
+  menu(LIST);
+  const complete = find(".speed").onclick();
   assert.deepEqual(
     listRows(find).map((row) => row.host),
     [...HOSTS, extra],
@@ -1179,14 +1410,14 @@ test("测速不重复启动，取消、关闭和换集都会停止请求且不�
     page.__playinfo__ = payload();
     menu(LIST);
     assert.doesNotMatch(find(".status").textContent, /上次测速/);
-    const complete = menu(START);
-    menu(START);
-    assert.equal(find(".cancel").hidden, false);
+    const complete = find(".speed").onclick();
+    menu(LIST);
+    assert.equal(find(".speed").textContent, "取消测速");
     if (action === "关闭") {
       find(".close").onclick();
       assert.equal(body.children.length, 0);
     } else if (action === "取消") {
-      find(".cancel").onclick();
+      find(".speed").onclick();
       assert.match(find(".status").textContent, /已取消/);
     } else {
       page.location.href += "?p=2";
@@ -1226,14 +1457,15 @@ test("有效缓存重测首个结果前取消、关闭或换集仍可清除完�
     const { page, done, menu, find, events } = startScript(storage);
     await done;
     page.__playinfo__ = payload();
-    const complete = menu(START);
+    menu(LIST);
+    const complete = find(".speed").onclick();
     if (action === "关闭") {
       find(".close").onclick();
       menu(LIST);
     } else if (action === "换集") {
       page.location.href += "?p=2";
       events.urlchange();
-    } else find(".cancel").onclick();
+    } else find(".speed").onclick();
     await complete;
     assert.equal(page.calls.length, 1);
     assert.equal(page.calls[0].init.signal.aborted, true);
@@ -1256,23 +1488,24 @@ test("取消保留本轮部分结果，零结果取消恢复最近完成的一�
   const { page, done, menu, find } = startScript(storage);
   await done;
   page.__playinfo__ = payload();
-  await menu(START);
+  menu(LIST);
+  await find(".speed").onclick();
   const latest = storage.get("speedCache");
   const speeds = () => listRows(find).filter((row) => row.speed !== "—");
   const completeSpeeds = speeds().map((row) => row.speed);
   assert.equal(completeSpeeds.length, 25);
   page.downloadTimes = {
     get(host) {
-      if (host === HOSTS[1]) find(".cancel").onclick();
+      if (host === HOSTS[1]) find(".speed").onclick();
       return 100;
     },
   };
-  await menu(START);
+  await find(".speed").onclick();
   assert.equal(speeds().length, 1);
   assert.equal(speeds()[0].host, HOSTS[0]);
   assert.equal(storage.get("speedCache"), latest);
-  const retry = menu(START);
-  find(".cancel").onclick();
+  const retry = find(".speed").onclick();
+  find(".speed").onclick();
   await retry;
   assert.deepEqual(
     speeds().map((row) => row.speed),
@@ -1280,8 +1513,8 @@ test("取消保留本轮部分结果，零结果取消恢复最近完成的一�
   );
   assert.equal(storage.get("speedCache"), latest);
   find(".reset").onclick();
-  const afterReset = menu(START);
-  find(".cancel").onclick();
+  const afterReset = find(".speed").onclick();
+  find(".speed").onclick();
   await afterReset;
   assert.equal(speeds().length, 0);
   assert.equal(find(".reset").disabled, true);
@@ -1321,7 +1554,7 @@ test("损坏的 v3 缓存不阻断媒体路由，列表可重开、清理和重�
     find(".reset").onclick();
     assert.equal(storage.has("speedCache"), false);
     assert.equal(storage.get("lockedHost"), target);
-    await menu(START);
+    await find(".speed").onclick();
     assert.equal(storage.get("speedCache").results[target].ok, true);
   }
 });
@@ -1446,8 +1679,9 @@ test("测速中重置会取消本轮请求、删除旧缓存并恢复默认顺�
   const { done, page, find, menu } = startScript(storage);
   await done;
   page.__playinfo__ = payload();
-  const complete = menu(START);
-  assert.equal(find(".cancel").hidden, false);
+  menu(LIST);
+  const complete = find(".speed").onclick();
+  assert.equal(find(".speed").textContent, "取消测速");
   assert.equal(find(".reset").disabled, false);
   find(".reset").onclick();
   await complete;
@@ -1458,7 +1692,7 @@ test("测速中重置会取消本轮请求、删除旧缓存并恢复默认顺�
     listRows(find).map((row) => row.host),
     HOSTS,
   );
-  assert.equal(find(".cancel").hidden, true);
+  assert.equal(find(".speed").textContent, "开始测速");
   assert.equal(find(".reset").disabled, true);
   assert.match(find(".status").textContent, /已重置测速数据，已恢复默认顺序/);
 });
@@ -1472,6 +1706,122 @@ const episode = (url, cid) => ({
 const nextMedia = media.replace(original, another).replace("/video", "/next");
 const rowOf = (find, host) => listRows(find).find((row) => row.host === host);
 
+test("摘要只跟随精确媒体 GET 的发往主机，开关列表不丢请求、不探测或增加节点标记", async () => {
+  const storage = new Map([["speedCache", savedSpeed()]]);
+  const { done, page, menu, find } = startScript(storage);
+  await done;
+  menu(LIST);
+  assertSummary(find);
+  const info = payload();
+  const backup = audio.replace(original, another);
+  info.data.dash.audio[0].backup_url = [backup];
+  page.__playinfo__ = info;
+  const xhr = new page.XMLHttpRequest();
+  xhr.open("HEAD", audio);
+  await page.fetch(media, { method: "POST" });
+  await page.fetch(backup + "&other=1");
+  assertSummary(find);
+  rowOf(find, target).button.onclick();
+  const lock = aliHost(target);
+  const button = rowOf(find, another).button;
+  button.focus();
+  const pending = page.fetch(media);
+  assert.equal(page.calls.at(-1).input, routed);
+  assertSummary(find, { lock, video: lock });
+  await pending;
+  xhr.open("GET", backup);
+  assert.equal(xhr.call[1], backup);
+  assertSummary(find, { lock, video: lock, audio: aliHost(another) });
+  assert.equal(rowOf(find, another).button, button);
+  assert.equal(Element.focused, button);
+  assert.ok(listRows(find).every(({ note }) => !note.includes("最近请求")));
+  assert.match(rowOf(find, target).note, /Fetch.*ms.*Mb\/s/);
+  assert.match(rowOf(find, AKAMAI).note, /仅限备用地址/);
+  find(".close").onclick();
+  await page.fetch(audio);
+  menu(LIST);
+  assertSummary(find, { lock, video: lock, audio: lock });
+  menu(RESET);
+  xhr.open("GET", routed);
+  assert.equal(xhr.call[1], media);
+  assertSummary(find, { video: aliHost(original), audio: lock });
+  assert.equal(page.calls.length, 4);
+  assert.deepEqual([...storage.keys()], ["speedCache", "lockedHost"]);
+});
+
+test("媒体 Fetch 失败仍保留发往的主机，不追加请求或改锁", async () => {
+  const storage = new Map([["lockedHost", target]]);
+  const { done, page, menu, find } = startScript(storage, undefined, {
+    setup(page) {
+      page.fetch = async function (input) {
+        this.calls.push(input);
+        throw new Error("模拟下载失败");
+      };
+    },
+  });
+  await done;
+  page.__playinfo__ = payload();
+  menu(LIST);
+  await assert.rejects(page.fetch(audio), /模拟下载失败/);
+  assertSummary(find, { lock: aliHost(target), audio: aliHost(target) });
+  assert.deepEqual(page.calls, [audio.replace(original, target)]);
+  assert.equal(storage.get("lockedHost"), target);
+});
+
+test("杜比和无损只覆盖音频，durl 只覆盖视频，同一 cid 的新播放数据清空两行", async () => {
+  const { done, page, menu, find } = startScript(new Map());
+  await done;
+  const dolby = "https://dolby.bilivideo.cn/d.m4s?os=cosov";
+  const flac = "https://lossless.bilivideo.cn/f.m4s?os=estgoss";
+  const part = "https://" + another + "/part.mp4";
+  const info = payload();
+  info.data.cid = 1;
+  info.data.dash.dolby = { audio: [{ baseUrl: dolby }] };
+  info.data.dash.flac = { audio: { base_url: flac } };
+  info.data.durl = [{ url: part }];
+  page.__playinfo__ = info;
+  menu(LIST);
+  const xhr = new page.XMLHttpRequest();
+  xhr.open("GET", audio);
+  assertSummary(find, { audio: aliHost(original) });
+  await page.fetch(media);
+  await page.fetch(dolby);
+  assertSummary(find, {
+    video: aliHost(original),
+    audio: "dolby.bilivideo.cn（海外CDN · 腾讯云）",
+  });
+  xhr.open("GET", flac);
+  const lossless = "lossless.bilivideo.cn（ESTG · 阿里云）";
+  assertSummary(find, { video: aliHost(original), audio: lossless });
+  await page.fetch(part);
+  assertSummary(find, { video: aliHost(another), audio: lossless });
+  page.raw = JSON.stringify(episode(nextMedia, 1));
+  await (await page.fetch(api)).json();
+  assertSummary(find);
+  await page.fetch(nextMedia);
+  xhr.open("GET", flac);
+  assertSummary(find, { video: aliHost(another) });
+});
+
+test("保存的 Akamai 锁定在没有可用同轨备用时仍显示，重新取流后可用", async () => {
+  const { done, page, menu, find } = startScript(
+    new Map([["lockedHost", AKAMAI]]),
+  );
+  await done;
+  page.__playinfo__ = payload();
+  menu(LIST);
+  const lock = AKAMAI + "（商业CDN · Akamai）";
+  assertSummary(find, { lock: lock + " · 本视频不可用" });
+  assert.doesNotMatch(find(".status").textContent, /无可用的同轨 Akamai 备用/);
+  const next = payload();
+  next.data.dash.audio[0].backup_url = [ak];
+  page.__playinfo__ = next;
+  assertSummary(find, { lock });
+  assert.doesNotMatch(find(".status").textContent, /部分主流|按默认规则选路/);
+  await page.fetch(audio);
+  assertSummary(find, { lock, audio: lock });
+});
+
 test("Fetch 和 XHR 原样放行备用，视频和音频分别记住实际请求的主机", async () => {
   const { page, state } = installed();
   const info = payload();
@@ -1483,11 +1833,13 @@ test("Fetch 和 XHR 原样放行备用，视频和音频分别记住实际请求
   const request = new Request(videoBackup, { headers: { Range: "bytes=0-3" } });
   await page.fetch(request);
   assert.equal(page.calls.at(-1).input, request);
-  assert.equal(state.current, another);
+  assert.equal(state.requests.video.host, another);
+  assert.equal(state.requests.audio, null);
   const xhr = new page.XMLHttpRequest();
   xhr.open("GET", audioBackup, true);
   assert.deepEqual(xhr.call, ["GET", audioBackup, true]);
-  assert.equal(state.current, "cn-edge.bilivideo.cn");
+  assert.equal(state.requests.video.host, another);
+  assert.equal(state.requests.audio.host, "cn-edge.bilivideo.cn");
   const [v, a] = state.tracks;
   assert.equal(v.current, another);
   assert.equal(a.current, "cn-edge.bilivideo.cn");
@@ -1508,7 +1860,8 @@ test("原主地址兼作备用时先按锁定路由，看到本轨改写主地�
     const request = new Request(media, { headers: { Range: range } });
     await page.fetch(request);
     assert.equal(page.calls.at(-1).input, request);
-    assert.equal(state.current, original);
+    assert.equal(state.requests.video.host, original);
+    assert.equal(state.requests.audio.host, target);
   }
   xhr.open("GET", audio.replace(original, target));
   xhr.open("GET", audio);
@@ -1542,7 +1895,7 @@ test("主地址改写与原备用重合时优先主流，可回退原主地址�
       await page.fetch(url);
       assert.equal(page.calls.at(-1).input, url);
     }
-    assert.equal(state.current, new URL(special).host);
+    assert.equal(state.requests.video.host, new URL(special).host);
     // 已被提升且从链中排除的地址不能在换锁后的第二次请求时又被当作备用。
     state.locked = another;
     for (let i = 0; i < 2; i++) {
@@ -1587,7 +1940,7 @@ test("菜单解锁后重新锁定原节点，不沿用上次原主地址兼作�
   assert.equal(page.calls.at(-1).input, routed);
 });
 
-test("先取流再锁定只路由主地址，未命中及四类备用均放行并显示最近请求", async () => {
+test("先取流再锁定只路由主地址，未命中及四类备用均放行并更新视频请求", async () => {
   const { page, done, menu, find } = startScript(new Map());
   await done;
   const item = { baseUrl: media, backup_url: [special, ak] };
@@ -1598,11 +1951,21 @@ test("先取流再锁定只路由主地址，未命中及四类备用均放行�
   assert.equal(page.calls.at(-1).input, routed);
   await page.fetch(special);
   assert.equal(page.calls.at(-1).input, special);
-  assert.match(find(".summary").textContent, /最近请求 edge\.mcdn.*（MCDN）/);
+  assertSummary(find, {
+    lock: aliHost(target),
+    video: new URL(special).host + "（MCDN）",
+  });
   await page.fetch(ak);
   assert.equal(page.calls.at(-1).input, ak);
-  assert.ok(find(".summary").textContent.includes("最近请求 " + AKAMAI));
-  assert.match(find(".status").textContent, /是否回退由播放器决定/);
+  assertSummary(find, {
+    lock: aliHost(target),
+    video: AKAMAI + "（商业CDN · Akamai）",
+  });
+  assert.doesNotMatch(
+    find(".status").textContent,
+    /主流可指向所选节点|是否回退由播放器决定/,
+  );
+  assert.doesNotMatch(find(".status").textContent, /已锁定/);
   assert.equal(item.baseUrl, media);
   assert.deepEqual([...item.backup_url], [ak, special]);
   menu(RESET);
@@ -1660,7 +2023,7 @@ test("D1 文本、data 子对象和副本回写保留原始 MCDN 来源、Akamai
     menu(LIST);
     assert.equal(rowOf(find, target).source, "内置", mode);
     assert.equal(rowOf(find, AKAMAI).button.disabled, false);
-    assert.ok(find(".summary").textContent.includes("edge.mcdn"));
+    assertSummary(find, { lock: aliHost(target) });
     rowOf(find, AKAMAI).button.onclick();
     await page.fetch(routed);
     assert.equal(page.calls.at(-1).input, ak);
@@ -1782,7 +2145,7 @@ test("R3 不同构造器的 GET 保留选项和显式 init，无法重建则原�
   state.locked = another;
   await page.fetch(request);
   assert.equal(page.calls.at(-1).input, request);
-  assert.notEqual(state.current, another);
+  assert.equal(state.requests.video.host, original);
   const opaque = { url: media, method: "GET" };
   await page.fetch(opaque);
   assert.equal(page.calls.at(-1).input, opaque);
@@ -1814,7 +2177,7 @@ test("D2 前一集的分片、旧 Fetch 和 XHR 延迟读取仍可路由，不�
     menu(LIST);
     assert.equal(rowOf(find, another).source, "内置 · 当前视频");
     assert.equal(rowOf(find, original).source, "内置");
-    await menu(START);
+    await find(".speed").onclick();
     const measured = page.calls.filter((call) => call.init?.headers?.Range);
     assert.equal(measured.length, 25);
     assert.ok(measured.every((call) => call.input.includes("/next.m4s")));
@@ -1838,7 +2201,7 @@ test("D2 授权就绪补锁旧初始对象，列表与测速仍使用已请求�
   await done;
   menu(LIST);
   assert.equal(rowOf(find, another).source, "内置 · 当前视频");
-  await menu(START);
+  await find(".speed").onclick();
   assert.ok(
     page.calls
       .filter((c) => c.init?.headers?.Range)
@@ -1860,38 +2223,387 @@ test("D2 导航前预取能在目标 cid 激活，迟到旧请求不能抢回，
       },
     );
     await done;
-    page.__playinfo__ = episode(media, identified ? 1 : undefined);
+    const first = episode(media, identified ? 1 : undefined);
+    first.data.dash.audio = [{ baseUrl: audio }];
+    page.__playinfo__ = first;
     await page.fetch(media);
-    page.raw = JSON.stringify(episode(nextMedia, identified ? 2 : undefined));
+    await page.fetch(audio);
+    menu(LIST);
+    const nextAudio = nextMedia.replace("/next", "/next-audio");
+    const next = episode(nextMedia, identified ? 2 : undefined);
+    next.data.dash.audio = [{ baseUrl: nextAudio }];
+    page.raw = JSON.stringify(next);
     await (
       await page.fetch(
         identified ? api.replace("cid=1", "cid=2") : "/x/player/playurl",
       )
     ).json();
+    if (identified) await page.fetch(nextAudio);
+    assertSummary(find, { video: aliHost(original), audio: aliHost(original) });
     page.location.href = page.location.href.replace("=1", "=2");
     events.urlchange();
-    menu(LIST);
-    if (!identified) await page.fetch(nextMedia);
+    assertSummary(find);
+    assert.equal(
+      rowOf(find, another).source,
+      identified ? "内置 · 当前视频" : "内置",
+    );
+    await page.fetch(nextMedia);
+    assertSummary(find, { video: aliHost(another) });
     assert.equal(rowOf(find, another).source, "内置 · 当前视频");
     await page.fetch(media);
+    await page.fetch(audio);
+    assertSummary(find, { video: aliHost(another) });
     assert.equal(rowOf(find, another).source, "内置 · 当前视频");
+    await page.fetch(nextAudio);
+    assertSummary(find, { video: aliHost(another), audio: aliHost(another) });
   }
 });
 
-test("D2 测速中整轮冻结来源、摘要和 Akamai 按钮，确认切片后旧批次不提交", async () => {
+const firstBV = "https://www.bilibili.com/video/BV1abcdefgh1";
+const secondBV = "https://www.bilibili.com/video/BV1abcdefgh2";
+const partTwo = firstBV + "/?p=2";
+const autoHost = "autoplay.bilivideo.cn";
+const autoVideo = "https://" + autoHost + "/next.m4s?os=bcache";
+const autoAudio = audio.replace("/audio", "/audio2");
+
+function autoplayInfo(cid = 2, video = autoVideo) {
+  const info = episode(video, cid);
+  info.data.dash.audio = [{ base_url: autoAudio }];
+  return info;
+}
+
+async function autoplayPage(open = true) {
+  const frame = startScript(new Map(), undefined, { href: firstBV });
+  const { done, page, menu, events } = frame;
+  await done;
+  page.__playinfo__ = episode(media, 1);
+  await page.fetch(media);
+  if (open) menu(LIST);
+  frame.go = (href) => {
+    page.location.href = href;
+    events.urlchange();
+  };
+  return frame;
+}
+
+function assertWaitingForAutoplay(find) {
+  assertSummary(find);
+  assert.equal(rowOf(find, autoHost), undefined);
+  assert.equal(rowOf(find, original).source, "内置");
+  assert.equal(find(".speed").disabled, true);
+}
+
+test("同 BV 分 P 和跨 BV 连播，只有 cid 的 Fetch 跨导航返回，由首个精确 GET 恢复列表和测速", async () => {
+  for (const destination of [partTwo, secondBV + "/"]) {
+    for (const open of [true, false]) {
+      const { page, menu, find, go } = await autoplayPage(open);
+      page.raw = JSON.stringify(autoplayInfo());
+      const pending = page.fetch(api.replace("cid=1", "cid=2"));
+      go(destination);
+      const data = await (await pending).json();
+      page.__playinfo__ = structuredClone(data);
+      const xhr = new page.XMLHttpRequest();
+      xhr.open("POST", autoVideo);
+      await page.fetch(autoVideo + "&other=1");
+      if (open) assertWaitingForAutoplay(find);
+      await page.fetch(autoVideo);
+      if (!open) menu(LIST);
+      assertSummary(find, { video: autoHost + "（BCache）" });
+      assert.equal(rowOf(find, autoHost).source, "当前视频");
+      assert.equal(find(".speed").disabled, false);
+      xhr.open("GET", autoAudio);
+      assertSummary(find, {
+        video: autoHost + "（BCache）",
+        audio: aliHost(original),
+      });
+      go(destination.replace("/?", "?").replace(/\/$/, ""));
+      assertSummary(find, {
+        video: autoHost + "（BCache）",
+        audio: aliHost(original),
+      });
+      await find(".speed").onclick();
+      const probes = page.calls.filter(({ init }) => init?.headers?.Range);
+      assert.equal(probes.length, HOSTS.length);
+      assert.ok(
+        probes.every(({ input }) => new URL(input).pathname === "/next.m4s"),
+      );
+    }
+  }
+});
+
+test("连播连续变更 URL，先返回的预取和跨导航 XHR 均可由音频 GET 接管", async () => {
+  for (const arrival of ["before", "between", "after"]) {
+    const { page, find, go } = await autoplayPage();
+    const xhr = new page.XMLHttpRequest();
+    xhr.open("GET", "/x/player/playurl?cid=2");
+    const receive = () => {
+      xhr.value = JSON.stringify(autoplayInfo());
+      xhr.readyState = 4;
+      assert.equal(videoOf(JSON.parse(xhr.responseText)), autoVideo);
+    };
+    if (arrival === "before") receive();
+    go(secondBV);
+    if (arrival === "between") receive();
+    go(secondBV + "/?p=2");
+    if (arrival === "after") receive();
+    assertWaitingForAutoplay(find);
+    xhr.open("GET", autoAudio);
+    assertSummary(find, { audio: aliHost(original) });
+    assert.equal(rowOf(find, autoHost).type, "BCache");
+    assert.equal(find(".speed").disabled, false);
+    await page.fetch(autoVideo);
+    assertSummary(find, {
+      video: autoHost + "（BCache）",
+      audio: aliHost(original),
+    });
+  }
+});
+
+test("连续导航后有明确目标 cid 的跨页响应能直接恢复，无需等媒体请求", async () => {
+  const { page, find, go } = await autoplayPage();
+  page.raw = JSON.stringify(autoplayInfo());
+  const response = await page.fetch("/x/player/playurl");
+  go(secondBV);
+  go(secondBV + "/?cid=2");
+  await response.json();
+  assertSummary(find);
+  assert.equal(rowOf(find, autoHost).type, "BCache");
+  assert.equal(find(".speed").disabled, false);
+});
+
+test("连播目标 cid 明确时，预取后上一集再次取流不应挤掉目标", async () => {
+  const { page, find, go } = await autoplayPage();
+  page.raw = JSON.stringify(autoplayInfo());
+  await (await page.fetch("/x/player/playurl?cid=2")).json();
+  page.raw = JSON.stringify(episode(media, 1));
+  await (await page.fetch(api)).json();
+  await page.fetch(media);
+  go(secondBV + "/?cid=2");
+  assert.equal(find(".speed").disabled, false);
+  assert.equal(rowOf(find, autoHost).type, "BCache");
+  await page.fetch(media);
+  assertSummary(find);
+  await page.fetch(autoVideo);
+  assertSummary(find, { video: autoHost + "（BCache）" });
+});
+
+test("连播中间页已取得新播放数据，URL 再次变化后才发首个媒体 GET 也能接管", async () => {
+  for (const prefetched of [true, false]) {
+    const { page, find, go } = await autoplayPage();
+    page.raw = JSON.stringify(autoplayInfo());
+    if (prefetched) {
+      await (await page.fetch("/x/player/playurl?cid=2")).json();
+      go(secondBV + "/?cid=2");
+    } else {
+      go(secondBV);
+      await (await page.fetch("/x/player/playurl?cid=2")).json();
+    }
+    assert.equal(find(".speed").disabled, false);
+    go(secondBV + "/?p=2");
+    await page.fetch(media);
+    assertWaitingForAutoplay(find);
+    await page.fetch(autoVideo);
+    assertSummary(find, { video: autoHost + "（BCache）" });
+    assert.equal(find(".speed").disabled, false);
+  }
+});
+
+test("连播经过已播放的新集后，不再接受更早代次未使用的候选", async () => {
+  const { page, find, go } = await autoplayPage();
+  page.raw = JSON.stringify(autoplayInfo());
+  const next = await page.fetch("/x/player/playurl?cid=2");
+  page.raw = JSON.stringify(episode(nextMedia, 3));
+  const stale = await page.fetch("/x/player/playurl?cid=3");
+  go(partTwo);
+  await next.json();
+  await page.fetch(autoVideo);
+  assertSummary(find, { video: autoHost + "（BCache）" });
+  go(secondBV);
+  await stale.json();
+  await page.fetch(nextMedia);
+  await page.fetch(autoVideo);
+  assertWaitingForAutoplay(find);
+});
+
+test("连播不能凭早于上一集播放记录发起的无标识请求接管空视图", async () => {
+  const { page, find, go } = await autoplayPage();
+  page.raw = JSON.stringify(episode(nextMedia));
+  const stale = await page.fetch("/x/player/playurl");
+  page.__playinfo__ = episode(media + "&hd=1", 1);
+  await page.fetch(media + "&hd=1");
+  go(partTwo);
+  await stale.json();
+  await page.fetch(nextMedia);
+  assertWaitingForAutoplay(find);
+});
+
+test("连播前尚未取得首份播放数据，旧页面明确指定的 cid 仍不能接管", async () => {
+  const { page, done, menu, find, events } = startScript(new Map(), undefined, {
+    href: firstBV + "/?cid=1",
+  });
+  await done;
+  page.raw = JSON.stringify(episode(media, 1));
+  const stale = await page.fetch(api);
+  page.location.href = partTwo;
+  events.urlchange();
+  await stale.json();
+  await page.fetch(media);
+  menu(LIST);
+  assertWaitingForAutoplay(find);
+});
+
+test("连播切清晰度，同代次只有 cid 的新响应可恢复空视图，旧清晰度迟到不能覆盖", async () => {
+  for (const used of [true, false]) {
+    const { page, find, go } = await autoplayPage();
+    page.raw = JSON.stringify(autoplayInfo());
+    const first = await page.fetch("/x/player/playurl?cid=2");
+    go(partTwo);
+    if (used) {
+      await first.json();
+      await page.fetch(autoVideo);
+      assertSummary(find, { video: autoHost + "（BCache）" });
+    }
+    const hd = autoVideo.replace("next.m4s", "hd.m4s");
+    page.raw = JSON.stringify(autoplayInfo(2, hd));
+    await (await page.fetch("/x/player/playurl?cid=2&qn=80")).json();
+    assertSummary(find);
+    assert.equal(find(".speed").disabled, false);
+    assert.equal(rowOf(find, autoHost).source, "当前视频");
+    if (!used) await first.json();
+    await page.fetch(autoVideo);
+    assertSummary(find);
+    await page.fetch(hd);
+    assertSummary(find, { video: autoHost + "（BCache）" });
+    await find(".speed").onclick();
+    const probes = page.calls.filter(({ init }) => init?.headers?.Range);
+    assert.ok(
+      probes.length &&
+        probes.every(({ input }) => new URL(input).pathname === "/hd.m4s"),
+    );
+  }
+});
+
+test("连播空窗拒绝上一集迟到的 cid、已登记分片和冲突的分 P、BV 或 cid", async () => {
+  for (const [destination, params, url] of [
+    [partTwo, "cid=1", media + "&quality=old"],
+    [partTwo, "", media],
+    [partTwo, "p=1&cid=3", nextMedia],
+    [secondBV, "bvid=BV1abcdefgh1&cid=3", nextMedia],
+    [secondBV + "/?cid=2", "cid=3", nextMedia],
+  ]) {
+    const { page, find, go } = await autoplayPage();
+    page.raw = JSON.stringify(episode(url));
+    const late = await page.fetch("/x/player/playurl?" + params);
+    page.raw = JSON.stringify(autoplayInfo());
+    const next = await page.fetch("/x/player/playurl?cid=2");
+    go(destination);
+    await late.json();
+    await page.fetch(url);
+    await page.fetch(media);
+    assertWaitingForAutoplay(find);
+    await next.json();
+    await page.fetch(autoVideo);
+    await page.fetch(url);
+    await page.fetch(media);
+    assertSummary(find, { video: autoHost + "（BCache）" });
+    assert.equal(rowOf(find, autoHost).type, "BCache");
+    assert.equal(find(".speed").disabled, false);
+  }
+});
+
+test("无页面 cid 时预取仅在精确 GET 接管时清空前集，两行从触发接管的音轨开始显示", async () => {
+  const { page, done, menu, find } = startScript(new Map());
+  await done;
+  const first = payload();
+  first.data.cid = 1;
+  page.__playinfo__ = first;
+  await page.fetch(media);
+  await page.fetch(audio);
+  menu(LIST);
+  const next = episode(nextMedia, 2);
+  const nextAudio = nextMedia.replace("/next", "/audio2");
+  next.data.dash.audio = [{ baseUrl: nextAudio }];
+  page.raw = JSON.stringify(next);
+  await (await page.fetch(api.replace("cid=1", "cid=2"))).json();
+  const xhr = new page.XMLHttpRequest();
+  xhr.open("POST", nextAudio);
+  await page.fetch(nextMedia + "&different");
+  assertSummary(find, { video: aliHost(original), audio: aliHost(original) });
+  xhr.open("GET", nextAudio);
+  assertSummary(find, { audio: aliHost(another) });
+  await page.fetch(media);
+  assertSummary(find, { audio: aliHost(another) });
+});
+
+test("测速期间同一份数据的音视频请求同步显示，测速本身不填槽也不受请求更新影响", async () => {
+  const storage = new Map();
+  const { page, done, menu, find } = startScript(storage);
+  await done;
+  const data = payload();
+  data.data.dash.audio[0].backup_url = [ak];
+  page.__playinfo__ = data;
+  menu(LIST);
+  const running = find(".speed").onclick();
+  assertSummary(find);
+  const xhr = new page.XMLHttpRequest();
+  xhr.open("GET", ak);
+  await page.fetch(media);
+  const expected = {
+    video: aliHost(original),
+    audio: AKAMAI + "（商业CDN · Akamai）",
+  };
+  assertSummary(find, expected);
+  assert.equal(find(".speed").textContent, "取消测速");
+  await running;
+  assertSummary(find, expected);
+  assert.equal(
+    page.calls.filter(({ init }) => init?.headers?.Range).length,
+    HOSTS.length,
+  );
+  assert.equal(
+    Object.keys(storage.get("speedCache").results).length,
+    HOSTS.length,
+  );
+  assert.ok(!page.calls[0].init.signal.aborted);
+});
+
+test("测速期间同 cid 更新清空旧请求，只有新音频先请求也会取消旧批次", async () => {
+  const storage = new Map();
+  const { page, done, menu, find } = startScript(storage);
+  await done;
+  page.__playinfo__ = episode(media, 1);
+  await page.fetch(media);
+  menu(LIST);
+  const running = find(".speed").onclick();
+  const next = episode(nextMedia, 1);
+  next.data.dash.audio = [{ baseUrl: audio }];
+  page.__playinfo__ = next;
+  assertSummary(find);
+  const signal = page.calls.at(-1).init.signal;
+  assert.equal(signal.aborted, false);
+  new page.XMLHttpRequest().open("GET", audio);
+  assertSummary(find, { audio: aliHost(original) });
+  assert.equal(signal.aborted, true);
+  await running;
+  assert.equal(storage.has("speedCache"), false);
+});
+
+test("D2 测速中整轮冻结来源和 Akamai 按钮，确认新视频分片后旧批次不提交", async () => {
   const storage = new Map();
   const { page, done, menu, find } = startScript(storage);
   await done;
   page.__playinfo__ = episode(media);
-  const running = menu(START);
+  menu(LIST);
+  const running = find(".speed").onclick();
   const next = episode(nextMedia);
   next.data.dash.video[0].backupUrl = [ak];
   page.__playinfo__ = next;
-  assert.ok(find(".summary").textContent.includes(original));
+  assertSummary(find);
   assert.equal(rowOf(find, AKAMAI).button.disabled, true);
   assert.equal(rowOf(find, another).source, "内置");
   await page.fetch(nextMedia);
   await running;
+  assertSummary(find, { video: aliHost(another) });
   assert.equal(storage.has("speedCache"), false);
   assert.equal(page.calls[0].init.signal.aborted, true);
   assert.equal(rowOf(find, AKAMAI).button.disabled, false);
@@ -1904,7 +2616,8 @@ test("D2 同一路由明确更换 cid 时取消测速，先发后读的旧接口
   await done;
   page.__playinfo__ = episode(media, 1);
   const late = await page.fetch(api);
-  const running = menu(START);
+  menu(LIST);
+  const running = find(".speed").onclick();
   page.__playinfo__ = episode(nextMedia, 2);
   await late.json();
   await running;
@@ -1918,7 +2631,8 @@ test("R2 延迟 close 时关闭按钮和 Esc 同步中止，重开的新轮不�
     const { page, done, menu, body, find } = startScript(storage);
     await done;
     page.__playinfo__ = payload();
-    const first = menu(START);
+    menu(LIST);
+    const first = find(".speed").onclick();
     const dialog = body.children[0];
     dialog.close = () => {
       dialog.open = false;
@@ -1929,10 +2643,13 @@ test("R2 延迟 close 时关闭按钮和 Esc 同步中止，重开的新轮不�
     await first;
     assert.equal(page.calls.length, 1);
     assert.equal(storage.has("speedCache"), false);
-    const second = menu(START);
+    menu(LIST);
+    const second = find(".speed").onclick();
+    dialog.querySelector(".speed").onclick();
     dialog.onclose();
     assert.equal(body.children.length, 1);
     assert.notEqual(body.children[0], dialog);
+    assert.equal(find(".speed").textContent, "取消测速");
     await second;
     assert.equal(page.calls.length, 26);
     assert.ok(storage.has("speedCache"));
@@ -1943,7 +2660,7 @@ test("R2 弹层在首个或最后一个响应就绪时已关闭，延迟派发�
   for (const index of [1, 25]) {
     const old = savedSpeed();
     const storage = new Map([["speedCache", old]]);
-    const { page, done, menu, body } = startScript(storage);
+    const { page, done, menu, body, find } = startScript(storage);
     await done;
     page.__playinfo__ = payload();
     page.downloadTimes = {
@@ -1952,7 +2669,8 @@ test("R2 弹层在首个或最后一个响应就绪时已关闭，延迟派发�
         return 100;
       },
     };
-    await menu(START);
+    menu(LIST);
+    await find(".speed").onclick();
     assert.equal(page.calls.length, index);
     assert.equal(storage.get("speedCache"), old);
     body.children[0].onclose();
@@ -1961,7 +2679,7 @@ test("R2 弹层在首个或最后一个响应就绪时已关闭，延迟派发�
 
 test("R5 dialog 无能力、抛错和缺 body 均可恢复，不在不可见状态下测速", async () => {
   for (const failure of ["missing", "throws", "body"]) {
-    const { done, page, document, body, alerts, menu, styles, reads } =
+    const { done, page, document, body, alerts, menu, find, styles, reads } =
       startScript(new Map());
     await done;
     page.__playinfo__ = payload();
@@ -1979,8 +2697,8 @@ test("R5 dialog 无能力、抛错和缺 body 均可恢复，不在不可见状�
                 };
         return node;
       };
-    await menu(START);
-    await menu(START);
+    menu(LIST);
+    menu(LIST);
     assert.equal(page.calls.length, 0);
     assert.equal(body.children.length, 0);
     assert.ok(alerts.length > 0);
@@ -1988,7 +2706,8 @@ test("R5 dialog 无能力、抛错和缺 body 均可恢复，不在不可见状�
     assert.deepEqual(reads, ["lockedHost"]);
     document.body = body;
     document.createElement = create;
-    await menu(START);
+    menu(LIST);
+    await find(".speed").onclick();
     assert.equal(styles.length, 1);
     assert.deepEqual(reads, ["lockedHost", "speedCache"]);
     assert.equal(page.calls.length, 25);
@@ -2027,7 +2746,7 @@ test("R5 授权失败、启动缺 body 和菜单中途失败可重试，不重�
     document.body = body;
     await inject(Promise.resolve());
     assert.equal(page.fetch, hook);
-    assert.equal(menus.size, 4);
+    assert.equal(menus.size, 3);
     assert.equal(styles.length, 0);
     menus.get(LIST)();
     assert.equal(styles.length, 1);
@@ -2058,7 +2777,7 @@ test("R5 只读页面方法安全透传，恢复可写后重试且不嵌套挂�
     const owner = part === "fetch" ? page : page.XMLHttpRequest.prototype;
     Object.defineProperty(owner, part, { writable: true });
     await inject();
-    assert.equal(menus.size, 4);
+    assert.equal(menus.size, 3);
     await page.fetch(media);
     assert.equal(page.calls.at(-1).input, routed);
   }
@@ -2085,17 +2804,20 @@ test("O2 选中与实际、无模板与测速条件分别显示，过期排序�
   );
   await done;
   page.__playinfo__ = payload();
-  await menu(START);
+  menu(LIST);
+  await find(".speed").onclick();
   page.__playinfo__ = episode(special);
   await page.fetch(special);
-  assert.ok(find(".summary").textContent.includes("最近请求 edge.mcdn"));
-  assert.ok(find(".summary").textContent.includes(target));
-  assert.match(find(".status").textContent, /模板/);
+  assertSummary(find, {
+    lock: aliHost(target) + " · 本视频不可用",
+    video: new URL(special).host + "（MCDN）",
+  });
+  assert.doesNotMatch(find(".status").textContent, /模板/);
   assert.match(find(".status").textContent, /暂无 .m4s/);
   assert.doesNotMatch(find(".status").textContent, /已按下载速度排序/);
   page.__playinfo__ = episode(media.replace("https:", "http:"));
   const count = page.calls.length;
-  await menu(START);
+  assert.equal(find(".speed").disabled, true);
   assert.match(find(".status").textContent, /HTTP/);
   assert.equal(page.calls.length, count);
 });
@@ -2106,7 +2828,8 @@ test("O2 重置只停止本页测速，另一页完成后仍能写入共享缓�
     second = startScript(storage);
   await Promise.all([first.done, second.done]);
   first.page.__playinfo__ = payload();
-  const running = first.menu(START);
+  first.menu(LIST);
+  const running = first.find(".speed").onclick();
   second.menu(LIST);
   second.find(".reset").onclick();
   assert.equal(storage.has("speedCache"), false);
@@ -2114,7 +2837,7 @@ test("O2 重置只停止本页测速，另一页完成后仍能写入共享缓�
   assert.ok(storage.get("speedCache").results[original].ok);
 });
 
-test("未命中的旧锁定和缓存不展示、不生效、不测速，重置仍可用", async () => {
+test("未命中的旧锁定只在摘要标为不可用，缓存不展示、不生效、不测速，重置仍可用", async () => {
   for (const [host, suffix] of [
     ["edge.mcdn.bilivideo.cn", "&os=mcdn"],
     ["odd.bilivideo.com", ""],
@@ -2142,12 +2865,16 @@ test("未命中的旧锁定和缓存不展示、不生效、不测速，重置�
       HOSTS,
     );
     assert.ok(listRows(find).every((r) => r.speed === "—"));
-    assert.doesNotMatch(find(".summary").textContent, /已选锁定/);
+    const type = suffix === "&os=mcdn" ? "MCDN" : "未知";
+    assertSummary(find, {
+      lock: host + "（" + type + "） · 本视频不可用",
+      video: aliHost(original),
+    });
     assert.doesNotMatch(find(".status").textContent, /上次测速/);
     assert.equal(find(".reset").disabled, false);
     find(".reset").onclick();
     assert.equal(storage.has("speedCache"), false);
-    await menu(START);
+    await find(".speed").onclick();
     assert.ok(!page.calls.some(({ input }) => new URL(input).host === host));
     assert.ok(!(host in storage.get("speedCache").results));
   }
@@ -2196,7 +2923,7 @@ test("未命中主地址改道，未命中及四类备用放行，只读轨道�
   assert.equal(xhr.call[1], odd + "?different");
 });
 
-test("无替代的已登记主备在锁定时原样透传，最近请求区分 MCDN 与未知", async () => {
+test("无替代的已登记主备在锁定时原样透传，视频请求区分 MCDN 与未知", async () => {
   const { page, done, find, menu } = startScript(
     new Map([["lockedHost", target]]),
   );
@@ -2215,14 +2942,10 @@ test("无替代的已登记主备在锁定时原样透传，最近请求区分 M
     const xhr = new page.XMLHttpRequest();
     xhr.open("GET", url);
     assert.equal(xhr.call[1], url);
-    assert.ok(
-      find(".summary").textContent.includes("最近请求 " + new URL(url).host),
-    );
-    assert.ok(
-      find(".summary").textContent.includes(
-        url === odd ? "（未知）" : "（MCDN）",
-      ),
-    );
+    assertSummary(find, {
+      lock: aliHost(target) + " · 本视频不可用",
+      video: new URL(url).host + (url === odd ? "（未知）" : "（MCDN）"),
+    });
     assert.equal(rowOf(find, new URL(url).host), undefined);
   }
 });
@@ -2245,9 +2968,14 @@ test("统计是独立弹层，重复打开、聚焦、Esc 和关闭不留下控�
   menu(STATS);
   const first = body.children[0];
   assert.equal(first.id, "bili-cdn-stats");
+  assert.equal(first["aria-label"], "MCDN 统计");
+  assert.match(first.innerHTML, /<strong>MCDN 统计<\/strong>/);
   assert.equal(first.open, true);
   assert.equal(Element.focused, find(".close"));
-  assert.doesNotMatch(first.innerHTML, /重置测速|取消测速|下载/);
+  assert.doesNotMatch(
+    first.innerHTML,
+    /BiliPin|开始测速|恢复默认|重置测速|取消测速|下载/,
+  );
   assert.match(
     find(".summary").textContent,
     /MCDN Host 0.*未知 Host 0.*涉及轨道 0.*无替代轨道 0/,
@@ -2305,13 +3033,14 @@ test("统计按 Host 和轨道角色去重，列出五种轨道细节、无替�
   page.__playinfo__ = data;
   await page.fetch("https://untracked.example.org/else.m4s");
   await page.fetch(data.dash.video[0].baseUrl);
-  await menu(START);
+  menu(LIST);
+  await find(".speed").onclick();
   find(".close").onclick();
   menu(STATS);
   const rows = statsRows(find);
   assert.match(
     find(".summary").textContent,
-    /MCDN Host 1.*未知 Host 2.*涉及轨道 5.*无替代轨道 2/,
+    /MCDN Host 2.*未知 Host 1.*涉及轨道 5.*无替代轨道 2/,
   );
   assert.equal(rows.length, 3);
   const edge = rows.find((row) => row.host === new URL(special).host);
@@ -2325,12 +3054,12 @@ test("统计按 Host 和轨道角色去重，列出五种轨道细节、无替�
     [edge, foreign, address].map((row) => row.withoutAlternative),
     [1, 1, 2],
   );
-  assert.ok(edge.details.every((text) => text.includes("MCDN")));
   assert.ok(
-    [...foreign.details, ...address.details].every((text) =>
-      text.includes("未知"),
+    [...edge.details, ...address.details].every((text) =>
+      text.includes("MCDN"),
     ),
   );
+  assert.ok(foreign.details.every((text) => text.includes("未知")));
   assert.match(edge.details[0], /Video.*avc1\.640028/);
   assert.match(edge.details[0], /1920×1080/);
   assert.match(edge.details[1], /Audio.*192 kbps/);
@@ -2447,10 +3176,11 @@ test("已开始播放后，同一 cid 的新接口数据立即更新统计，其
 
 test("统计弹层单独关闭及其迟到的 close 事件均不干扰列表和本轮测速", async () => {
   const storage = new Map();
-  const { page, done, menu, body } = startScript(storage);
+  const { page, done, menu, body, find } = startScript(storage);
   await done;
   page.__playinfo__ = payload();
-  const complete = menu(START);
+  menu(LIST);
+  const complete = find(".speed").onclick();
   const list = body.children[0];
   menu(STATS);
   const stats = body.children[1];
@@ -2500,7 +3230,7 @@ test("仅靠 os 的旧锁定与缓存按本次播放原始证据生效，切集�
   page.__playinfo__ = episode(nextMedia);
   assert.equal(videoOf(page.__playinfo__), nextMedia);
   assert.equal(rowOf(find, host), undefined);
-  assert.doesNotMatch(find(".summary").textContent, /已选锁定/);
+  assertSummary(find, { lock: host + "（未知） · 本视频不可用" });
   assert.equal(listRows(find)[0].host, target);
   await page.fetch(nextMedia);
   assert.equal(page.calls.at(-1).input, nextMedia);
@@ -2543,13 +3273,13 @@ test("同一 Host 只在一轨提供 os 时，主流提升、摘要与统计分�
   assert.equal(page.__playinfo__.dash.audio[0].baseUrl, audioUrl);
   menu(LIST);
   assert.equal(rowOf(find, host).type, "BCache");
-  assert.match(find(".summary").textContent, /原始节点 .*（未知）/);
+  assertSummary(find);
   await page.fetch(media);
   await page.fetch(videoUrl);
   assert.equal(page.calls.at(-1).input, videoUrl);
-  assert.match(find(".summary").textContent, /最近请求 .*（未知）/);
+  assertSummary(find, { video: host + "（未知）" });
   await page.fetch(audioUrl);
-  assert.match(find(".summary").textContent, /最近请求 .*（BCache）/);
+  assertSummary(find, { video: host + "（未知）", audio: host + "（BCache）" });
   find(".close").onclick();
   menu(STATS);
   const [row] = statsRows(find);
@@ -2572,11 +3302,7 @@ test("列表保留最高优先级的类型与厂商，同级取首轨，摘要�
   const selected = rowOf(find, host);
   assert.equal(selected.type, "海外CDN");
   assert.equal(selected.vendor, "华为云");
-  assert.ok(
-    find(".summary").textContent.includes(
-      "原始节点 " + host + "（ESTG · 未知）",
-    ),
-  );
+  assertSummary(find);
   const labels = [
     "ESTG · 未知",
     "BCache",
@@ -2586,11 +3312,7 @@ test("列表保留最高优先级的类型与厂商，同级取首轨，摘要�
   ];
   for (const [i, item] of video.entries()) {
     await page.fetch(item.baseUrl);
-    assert.ok(
-      find(".summary").textContent.includes(
-        "最近请求 " + host + "（" + labels[i] + "）",
-      ),
-    );
+    assertSummary(find, { video: host + "（" + labels[i] + "）" });
     assert.equal(rowOf(find, host).vendor, "华为云");
   }
   find(".close").onclick();
@@ -2659,13 +3381,14 @@ test("授权补锁沿用轨道原始分类，不把同名无替代主流误报�
   assert.equal(part.url, originalPart.replace(original, host));
   menu(LIST);
   assert.equal(rowOf(find, host).type, "海外CDN");
-  assert.match(find(".status").textContent, /部分主流中所选节点为 MCDN 或未知/);
-  assert.match(find(".summary").textContent, /原始节点 .*（MCDN）/);
+  assert.doesNotMatch(find(".status").textContent, /部分主流|按默认规则选路/);
+  const lock = host + "（海外CDN · 腾讯云）";
+  assertSummary(find, { lock });
   await page.fetch(part.url);
-  assert.match(find(".summary").textContent, /最近请求 .*（海外CDN · 腾讯云）/);
+  assertSummary(find, { lock, video: lock });
   await page.fetch(peer);
   assert.equal(page.calls.at(-1).input, peer);
-  assert.match(find(".summary").textContent, /最近请求 .*（MCDN）/);
+  assertSummary(find, { lock, video: host + "（MCDN）" });
   menu(RESET);
   await page.fetch(part.url);
   assert.equal(page.calls.at(-1).input, originalPart);
@@ -2675,4 +3398,174 @@ test("授权补锁沿用轨道原始分类，不把同名无替代主流误报�
   assert.equal(row.host, host);
   assert.equal(row.withoutAlternative, 1);
   assert.deepEqual(row.counts, [1, 1, 0]);
+});
+
+test("伪造 BCache 的主流提升后允许 Fetch 和 XHR 回退，统计与音视频请求均为 MCDN", async () => {
+  const host = "edge.mcdn.bilivideo.cn:8082";
+  const source = "https://" + host + "/v1/resource?os=bcache";
+  const backup = "https://" + host + "/v1/resource/audio.m4s?os=aliov";
+  const { page, done, menu, find } = startScript(new Map());
+  await done;
+  page.raw = JSON.stringify({
+    dash: {
+      video: [{ baseUrl: source, backupUrl: [media] }],
+      audio: [{ base_url: audio, backup_url: [backup] }],
+    },
+  });
+  const data = await (await page.fetch(api)).json();
+  assert.equal(data.dash.video[0].baseUrl, media);
+  assert.deepEqual([...data.dash.video[0].backupUrl], [source]);
+  menu(LIST);
+  assert.equal(rowOf(find, host), undefined);
+  assertSummary(find);
+  rowOf(find, target).button.onclick();
+  await page.fetch(media);
+  assert.equal(page.calls.at(-1).input, routed);
+  await page.fetch(routed);
+  const xhr = new page.XMLHttpRequest();
+  for (const url of [backup, source]) {
+    const request = new Request(url, { headers: { Range: "bytes=20-39" } });
+    await page.fetch(request);
+    assert.equal(page.calls.at(-1).input, request);
+    xhr.open("GET", url);
+    assert.equal(xhr.call[1], url);
+    assertSummary(find, {
+      lock: aliHost(target),
+      audio: host + "（MCDN）",
+      video: url === backup ? aliHost(target) : host + "（MCDN）",
+    });
+  }
+  find(".close").onclick();
+  menu(STATS);
+  assert.match(
+    find(".summary").textContent,
+    /MCDN Host 1.*未知 Host 0.*涉及轨道 2.*无替代轨道 0/,
+  );
+  const [row] = statsRows(find);
+  assert.equal(row.host, host);
+  assert.deepEqual(row.counts, [2, 1, 1]);
+  assert.match(row.details[0], /MCDN.*Video.*主地址/);
+  assert.match(row.details[1], /MCDN.*Audio.*备用/);
+});
+
+test("同轨去重隐藏了路径证据时，授权补锁和副本回写仍按原始 MCDN 处理", async () => {
+  const host = "dynamic.bilivideo.cn";
+  const plain = media.replace(original, host) + "&os=cos";
+  const resource = "https://" + host + "/v1/resource?os=bcache";
+  const cache = savedSpeed();
+  cache.results = { [host]: cache.results[target] };
+  const storage = new Map([
+    ["lockedHost", host],
+    ["speedCache", cache],
+  ]);
+  const { page, done, menu, find } = startScript(storage, Promise.resolve());
+  const item = { baseUrl: plain, backupUrl: [media], backup_url: [resource] };
+  page.__playinfo__ = { dash: { video: [item] } };
+  assert.equal(item.baseUrl, media);
+  assert.deepEqual([...item.backup_url], [plain]);
+  await done;
+  page.__playinfo__ = structuredClone(page.__playinfo__);
+  assert.equal(page.__playinfo__.dash.video[0].baseUrl, media);
+  menu(LIST);
+  assert.equal(rowOf(find, host), undefined);
+  assertSummary(find, { lock: host + "（MCDN） · 本视频不可用" });
+  assert.doesNotMatch(find(".status").textContent, /上次测速/);
+  await page.fetch(plain);
+  assert.equal(page.calls.at(-1).input, media);
+  await find(".speed").onclick();
+  assert.ok(page.calls.every(({ input }) => new URL(input).host !== host));
+  assert.ok(!(host in storage.get("speedCache").results));
+  find(".close").onclick();
+  menu(STATS);
+  const [row] = statsRows(find);
+  assert.equal(row.host, host);
+  assert.deepEqual(row.counts, [1, 1, 1]);
+  assert.match(row.details[0], /MCDN.*主地址.*备用/);
+});
+
+test("内置 Host 跨轨出现特殊路径时禁用旧锁定和缓存，换集后按新数据恢复资格", async () => {
+  const cache = savedSpeed();
+  const storage = new Map([
+    ["lockedHost", target],
+    ["speedCache", cache],
+  ]);
+  const { page, done, menu, find, events } = startScript(storage);
+  await done;
+  const plain = routed + "&os=ali";
+  const evidence =
+    "https://" + target.toUpperCase() + ":443/v1/resource?os=estgobs";
+  const xhr = new page.XMLHttpRequest();
+  xhr.open("GET", api);
+  xhr.responseType = "json";
+  xhr.value = {
+    dash: {
+      video: [{ baseUrl: plain, backupUrl: [media] }],
+      audio: [{ base_url: evidence }],
+    },
+    durl: [{ url: audio }],
+  };
+  xhr.readyState = 4;
+  const data = xhr.response;
+  assert.equal(data.dash.video[0].baseUrl, media);
+  assert.deepEqual([...data.dash.video[0].backupUrl], [plain]);
+  assert.deepEqual(data.dash.audio[0], { base_url: evidence });
+  assert.equal(data.durl[0].url, audio);
+  menu(LIST);
+  assert.deepEqual(
+    listRows(find).map((row) => row.host),
+    HOSTS.filter((h) => h !== target),
+  );
+  const lock = target + "（MCDN） · 本视频不可用";
+  assertSummary(find, { lock });
+  assert.doesNotMatch(find(".status").textContent, /上次测速/);
+  assert.equal(find(".reset").disabled, false);
+  await page.fetch(audio);
+  assert.equal(page.calls.at(-1).input, audio);
+  await page.fetch(media);
+  xhr.open("GET", plain);
+  assert.equal(xhr.call[1], plain);
+  assertSummary(find, { lock, video: target + "（MCDN）" });
+  find(".close").onclick();
+  menu(STATS);
+  assert.match(
+    find(".summary").textContent,
+    /MCDN Host 1.*未知 Host 0.*涉及轨道 2.*无替代轨道 1/,
+  );
+  const [row] = statsRows(find);
+  assert.equal(row.host, target);
+  assert.deepEqual(row.counts, [2, 2, 0]);
+  assert.equal(row.withoutAlternative, 1);
+  assert.ok(row.details.every((detail) => detail.startsWith("MCDN")));
+  find(".close").onclick();
+  page.location.href += "?p=2";
+  events.urlchange();
+  page.__playinfo__ = episode(media, 2);
+  assert.equal(videoOf(page.__playinfo__), routed);
+  menu(LIST);
+  assert.equal(listRows(find)[0].host, target);
+  assert.equal(rowOf(find, target).type, "商业CDN");
+  assert.equal(rowOf(find, target).speed, "10.00");
+  assertSummary(find, { lock: aliHost(target) });
+});
+
+test("同一 cid 更新后出现路径冲突，立即停止包含该内置目标的测速并丢弃旧批次", async () => {
+  const storage = new Map();
+  const { page, done, menu, find } = startScript(storage);
+  await done;
+  page.__playinfo__ = episode(media, 1);
+  menu(LIST);
+  const running = find(".speed").onclick();
+  const next = episode(media, 1);
+  next.data.dash.video[0].backupUrl = [
+    "https://" + target + "/v1/resource?os=ali",
+  ];
+  page.__playinfo__ = next;
+  await running;
+  assert.equal(page.calls.length, 1);
+  assert.equal(page.calls[0].init.signal.aborted, true);
+  assert.equal(storage.has("speedCache"), false);
+  assert.equal(rowOf(find, target), undefined);
+  await find(".speed").onclick();
+  assert.ok(page.calls.every(({ input }) => new URL(input).host !== target));
+  assert.ok(!(target in storage.get("speedCache").results));
 });

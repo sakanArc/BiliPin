@@ -763,3 +763,64 @@ test("普通测速目标与样本同 Host 时保留显式默认端口，换主�
     ),
   );
 });
+
+test("同轨普通分片先后出现都不能抵消特殊路径，显式测速目标也要过滤", async () => {
+  const host = "edge.mcdn.bilivideo.cn:8082";
+  const normal = "https://" + host + "/bad.m4s?os=cos";
+  const special = "https://" + host + "/v1/resource/part.m4s?os=bcache";
+  const good = "https://sample.bilivideo.cn/good.m4s?os=estgoss";
+  for (const [first, later] of [
+    [normal, special],
+    [special, normal],
+  ]) {
+    const { requests, reports, gmCalls } = await compareTracks(
+      [{ baseUrl: first, backup_url: [good, later] }],
+      [],
+      [host, HOSTS[1]],
+    );
+    assert.deepEqual([...reports.keys()], [HOSTS[1]]);
+    assert.equal(requests.length, 1);
+    assert.ok(
+      requests[0].startsWith(
+        good.replace("sample.bilivideo.cn", HOSTS[1]) + "&_cdn_test=",
+      ),
+    );
+    assert.equal(gmCalls, 0);
+  }
+});
+
+test("跨轨路径证据排除动态和内置分片，优先改用干净的音轨，没有样本时不发请求", async () => {
+  for (const host of ["dynamic.bilivideo.cn", HOSTS[0]]) {
+    const plain = "https://" + host + "/bad.m4s?os=hwov";
+    const evidence = "//" + host.toUpperCase() + ":443/v1/resource?os=estgobs";
+    for (const available of [false, true]) {
+      const clean = "https://other.bilivideo.cn/audio.m4s?os=bcache";
+      const { requests, reports, gmCalls } = await compareTracks(
+        [{ baseUrl: plain }],
+        [{ base_url: evidence, backup_url: available ? [clean] : [] }],
+        [host, HOSTS[1]],
+      );
+      assert.deepEqual([...reports.keys()], [HOSTS[1]]);
+      assert.equal(requests.length, Number(available));
+      assert.equal(gmCalls, 0);
+      if (available) assert.equal(new URL(requests[0]).pathname, "/audio.m4s");
+      else assert.match(reports.get(HOSTS[1]).reason, /无普通分片/);
+    }
+  }
+});
+
+test("Akamai 其他轨道命中特殊路径后，普通备用不再参与共同选轨或测速", async () => {
+  const evidence = "https://" + AKAMAI + "/v1/resource?os=akam";
+  const backup = "https://" + AKAMAI + "/ordinary.m4s";
+  const video = [{ baseUrl: url, backupUrl: [evidence] }];
+  const audio = [
+    { baseUrl: url.replace("/video", "/audio"), backupUrl: [backup] },
+  ];
+  const { requests, reports, gmCalls } = await compareTracks(video, audio);
+  assert.deepEqual([...reports.keys()], HOSTS.slice(0, 2));
+  assert.deepEqual(
+    requests.map((input) => new URL(input).pathname),
+    ["/video.m4s", "/video.m4s"],
+  );
+  assert.equal(gmCalls, 0);
+});
